@@ -1,0 +1,26 @@
+# 虚拟环境（体积大，每台机器自己创建）
+.venv/
+venv/
+env/
+
+# Python 编译产物
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# 本地数据库文件（数据不进仓库，表结构由代码生成）
+*.db
+*.sqlite3
+
+# 编辑器配置
+.idea/
+.vscode/
+
+# 日志
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db
