@@ -1,4 +1,18 @@
-"""用例相关接口：/api/cases"""
+"""
+【这个文件是干什么的】用例相关接口 —— /api/cases 下的增删改查。
+
+和 projects.py 是同构的，只多了一个"带筛选的列表"。
+重点看两处：
+    1. 列表接口的三个可选查询参数（project_id / priority / keyword）怎么拼进 SQL
+    2. 新建时为什么要先校验 project_id
+
+本文件提供 5 个接口：
+    GET    /api/cases                       列表（支持筛选）
+    POST   /api/cases                       新建
+    GET    /api/cases/{id}                  详情
+    PATCH  /api/cases/{id}                  更新
+    DELETE /api/cases/{id}                  删除
+"""
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
@@ -11,34 +25,68 @@ from ..schemas import CaseCreate, CaseOut, CaseUpdate
 router = APIRouter(prefix="/api/cases", tags=["用例"])
 
 
+# ========== 1. 列表（带筛选）==========
 @router.get("", response_model=list[CaseOut], summary="用例列表")
 def list_cases(
+    # Query(None, description=...) 表示这是一个"查询参数"：
+    #   GET /api/cases?project_id=1&priority=P0&keyword=登录
+    # 类型加 | None 表示可以不传；不传就是 None，等于不按这个条件筛。
+    # description 会显示在 /docs 的参数说明里。
     project_id: int | None = Query(None, description="按项目筛选"),
     priority: str | None = Query(None, description="按优先级筛选"),
     keyword: str | None = Query(None, description="按标题模糊搜索"),
     db: Session = Depends(get_db),
 ):
-    stmt = select(Case)
+    """
+    这是"条件拼装"的典型写法：
+        先构造一个基础查询 select(Case)，
+        然后每满足一个条件，就用 .where(...) 往上叠一层过滤。
+        最后一次性执行。
+
+    好处是：0 个条件 = 查全部；3 个条件 = 交集；不用写 8 个 if/else 分支。
+    """
+
+    stmt = select(Case)   # stmt = statement，可变的查询语句对象
+
     if project_id is not None:
+        # 注意判断用 is not None，不用 if project_id：
+        # 因为 project_id 可能是 0（虽然本项目 id 从 1 开始，但保持严谨）
         stmt = stmt.where(Case.project_id == project_id)
+
     if priority:
+        # .upper() 让传 "p0" 和 "P0" 都能命中，宽容一点
         stmt = stmt.where(Case.priority == priority.upper())
+
     if keyword:
+        # ilike = 不区分大小写的 LIKE（SQLite/MySQL 都支持）
+        # % 是通配符，%关键词% 表示"包含"
+        # 这样搜 "登录" 能同时命中 "用户登录接口"、"登录失败密码错误"
         stmt = stmt.where(Case.title.ilike(f"%{keyword}%"))
+
+    # order_by(Case.id.desc())：按 id 倒序，最新建的用例排最前面
     return db.scalars(stmt.order_by(Case.id.desc())).all()
 
 
+# ========== 2. 新建 ==========
 @router.post("", response_model=CaseOut, status_code=201, summary="新建用例")
 def create_case(payload: CaseCreate, db: Session = Depends(get_db)):
+    """
+    这里多做了一步外键校验：先确认 project_id 对应的项目存在。
+    为什么？数据库层面 ForeignKey 也会拦，但报错是一大串英文，
+    对使用者不友好。这里提前查一次，返回清晰的 400 + 中文提示。
+    """
+
     if not db.get(Project, payload.project_id):
         raise HTTPException(status_code=400, detail="所属项目不存在")
+
     case = Case(**payload.model_dump())
     db.add(case)
     db.commit()
-    db.refresh(case)
+    db.refresh(case)   # 补回自增 id、created_at、updated_at
     return case
 
 
+# ========== 3. 详情 ==========
 @router.get("/{case_id}", response_model=CaseOut, summary="用例详情")
 def get_case(case_id: int, db: Session = Depends(get_db)):
     case = db.get(Case, case_id)
@@ -47,18 +95,26 @@ def get_case(case_id: int, db: Session = Depends(get_db)):
     return case
 
 
+# ========== 4. 更新 ==========
 @router.patch("/{case_id}", response_model=CaseOut, summary="更新用例")
 def update_case(case_id: int, payload: CaseUpdate, db: Session = Depends(get_db)):
     case = db.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")
+
+    # 只更新请求里带了的字段，其余保持不变（PATCH 语义，同 projects.py）
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(case, field, value)
+
     db.commit()
+    # 这里 refresh 顺便刷新 updated_at：
+    # models.py 里配了 onupdate=func.now()，UPDATE 时数据库会写新时间，
+    # refresh 才能把新值同步回对象，否则响应里的 updated_at 还是旧值。
     db.refresh(case)
     return case
 
 
+# ========== 5. 删除 ==========
 @router.delete("/{case_id}", status_code=204, summary="删除用例")
 def delete_case(case_id: int, db: Session = Depends(get_db)):
     case = db.get(Case, case_id)

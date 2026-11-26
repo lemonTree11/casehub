@@ -1,56 +1,122 @@
-"""请求/响应模型（Pydantic）。
+"""
+【这个文件是干什么的】请求/响应模型（Pydantic 层）—— 定义"接口的输入输出长什么样"。
 
-这一层负责"接口的输入输出长什么样"：
-- xxxCreate：前端传进来时校验
-- xxxOut：返回给前端时序列化
-- xxxUpdate：部分更新，字段都可选
+和 models.py 的关系（非常关键，别混）：
+    models.py   → 数据库里怎么存（表结构、列类型、约束）
+    schemas.py  → 接口上怎么传（请求收什么、响应给什么、怎么校验）
 
-和 models.py 的区别很重要：
-- models.py 是"数据库里怎么存"
-- schemas.py 是"接口上怎么传"
-两者分开，改数据库结构时不会直接影响接口契约。
+为什么要分成两套？因为它们的关注点不同：
+    数据库可能改成加一列 result、改个列名，但接口契约不应该跟着变；
+    接口可能要求 body 必须是合法 JSON，但数据库里只是存字符串。
+    两者解耦，改一边不会把另一边带崩。
+
+每种实体都配三套模型（这是常见套路）：
+    xxxCreate  —— 新建时用，必填字段是必填
+    xxxUpdate  —— 更新时用，所有字段可选（PATCH 只改传了的字段）
+    xxxOut     —— 返回时用，决定响应 JSON 里有哪些字段
+
+Pydantic 帮你做的事：
+    1. 自动类型校验：传 "abc" 给 int 字段，直接 422 报错，不会进到业务代码
+    2. 自动转 JSON：datetime 会转成 ISO 字符串
+    3. 自动生成文档：/docs 里的请求体示例、字段说明就是从这里读的
 """
 
 from datetime import datetime
 
+# BaseModel        ：所有模型的父类
+# ConfigDict       ：模型配置（v2 写法，替代 v1 的 class Config）
+# Field            ：给字段加约束和说明，参数会显示在 /docs 上
 from pydantic import BaseModel, ConfigDict, Field
 
 
-# ---------- 项目 ----------
+# ============================================================
+# 项目：三套模型
+# ============================================================
 class ProjectCreate(BaseModel):
+    """
+    新建项目时的请求体。
+    对应接口：POST /api/projects
+
+    Field(...) 里的 ...（三个点）表示"必填，没有默认值"。
+    min_length / max_length 会和数据库的 String(100) 对齐，
+    避免"接口放过了、数据库插入时报太长"。
+    """
+
     name: str = Field(..., min_length=1, max_length=100, description="项目名称")
+    # 有默认值 ""，所以可以不传；不传就用空字符串
     description: str = Field("", description="项目描述")
 
 
 class ProjectUpdate(BaseModel):
+    """
+    更新项目时的请求体。
+    对应接口：PATCH /api/projects/{id}
+
+    所有字段都是 str | None = None，意思是"可选，不传就是 None"。
+    配合 routers 里的 model_dump(exclude_unset=True)，
+    就能做到"只改你传了的字段，没传的保持原样"。
+    """
+
     name: str | None = Field(None, min_length=1, max_length=100)
     description: str | None = None
 
 
 class ProjectOut(BaseModel):
+    """
+    返回项目时的响应体。
+    对应所有返回项目的接口（列表、详情、新建、更新）。
+
+    model_config = ConfigDict(from_attributes=True) 的作用：
+        ORM 对象（models.Project 的实例）不是 dict，属性是 name/created_at 这种。
+        from_attributes=True 允许 Pydantic 用"读属性"的方式从对象取值，
+        这样接口可以直接 return project（对象），FastAPI 自动转成 JSON。
+        没有这一行，就会报 "Input should be a valid dictionary or instance"。
+    """
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     name: str
     description: str
-    created_at: datetime
+    created_at: datetime   # 输出时自动转成 "2026-11-26T15:30:00" 这种字符串
 
 
-# ---------- 用例 ----------
+# ============================================================
+# 用例：三套模型
+# ============================================================
 class CaseCreate(BaseModel):
+    """
+    新建用例时的请求体。
+    对应接口：POST /api/cases
+
+    必填：project_id、title、url
+    其余都有默认值，不传就用默认（method=GET、expected_status=200、priority=P2...）
+    """
+
     project_id: int
+
     title: str = Field(..., min_length=1, max_length=200)
     description: str = ""
+
     method: str = Field("GET", description="GET/POST/PUT/DELETE/PATCH")
     url: str = Field(..., min_length=1, max_length=500)
-    headers: str = "{}"
-    body: str = ""
+
+    headers: str = "{}"     # 请求头，JSON 字符串
+    body: str = ""          # 请求体
+
     expected_status: int = 200
     expected_body: str = ""
+
     priority: str = Field("P2", description="P0/P1/P2/P3")
 
 
 class CaseUpdate(BaseModel):
+    """
+    更新用例时的请求体，全部可选。
+    注意这里没有 project_id —— 不允许把用例挪到别的项目下，
+    因为那会牵动"用例归属"的语义，属于要单独设计的功能。
+    """
+
     title: str | None = Field(None, min_length=1, max_length=200)
     description: str | None = None
     method: str | None = None
@@ -63,6 +129,11 @@ class CaseUpdate(BaseModel):
 
 
 class CaseOut(BaseModel):
+    """
+    返回用例时的响应体。
+    字段和数据库列一一对应，前端拿到就能直接渲染。
+    """
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int

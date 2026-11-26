@@ -1,57 +1,154 @@
-"""项目相关接口：/api/projects"""
+"""
+【这个文件是干什么的】项目相关接口 —— /api/projects 下的增删改查。
+
+路由文件只做三件事：
+    1. 收请求（参数由 FastAPI 自动解析、校验）
+    2. 调数据库（拿 Session 查/改）
+    3. 返回结果（按 response_model 序列化）
+
+业务逻辑复杂起来以后，会把"真正干活"的部分抽到 service 层，
+但现在量小，直接写在这里更直观。
+
+本文件提供 5 个接口：
+    GET    /api/projects          列表
+    POST   /api/projects          新建
+    GET    /api/projects/{id}     详情
+    PATCH  /api/projects/{id}     更新（部分字段）
+    DELETE /api/projects/{id}     删除（连带删下面的用例）
+"""
 
 from fastapi import APIRouter, Depends, HTTPException
+
+# select：SQLAlchemy 2.0 的查询构造器，写法是 select(模型).where(条件)
 from sqlalchemy import select
+
+# Session：会话类型，只用来做类型标注，方便 IDE 提示
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Project
 from ..schemas import ProjectCreate, ProjectOut, ProjectUpdate
 
+# ========== 创建路由对象 ==========
+# APIRouter 相当于"一组接口的容器"，最后在 main.py 里 include_router 挂到 app 上。
+#
+# prefix="/api/projects"：本文件所有路径都自动带上这个前缀，
+#   所以下面写 @router.get("") 实际就是 GET /api/projects
+#
+# tags=["项目"]：在 /docs 页面上把这些接口归到一个叫"项目"的分组里，看起来清爽
 router = APIRouter(prefix="/api/projects", tags=["项目"])
 
 
+# ========== 1. 列表 ==========
+# @router.get 是装饰器，把下面这个函数注册成"处理 GET 请求"的接口。
+#
+# response_model=list[ProjectOut]：
+#   声明响应结构是"ProjectOut 的数组"。
+#   作用有三：① /docs 里显示返回示例 ② 自动过滤多余字段（不会把不该给的字段漏出去）
+#   ③ 自动把 ORM 对象转成 JSON
+#
+# summary="项目列表"：/docs 上这个接口的标题
 @router.get("", response_model=list[ProjectOut], summary="项目列表")
 def list_projects(db: Session = Depends(get_db)):
+    """
+    db: Session = Depends(get_db) 是依赖注入：
+        FastAPI 看到 Depends(get_db)，就会在每次请求时调用 get_db()，
+        把产出的 Session 塞给 db 参数。函数结束时自动关闭。
+
+    select(Project)            构造"查 projects 表"的语句
+        .order_by(Project.id)  按 id 升序
+    db.scalars(...)            执行查询，取回"单列结果"（这里是 Project 对象）
+        .all()                 全部取出来，返回列表
+    """
     return db.scalars(select(Project).order_by(Project.id)).all()
 
 
+# ========== 2. 新建 ==========
+# status_code=201：创建成功应该返回 201 Created（REST 规范），默认是 200
 @router.post("", response_model=ProjectOut, status_code=201, summary="新建项目")
 def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
+    """
+    payload: ProjectCreate
+        请求体参数。没加 Query/Body 之类标记时，FastAPI 会根据类型判断：
+        是 Pydantic 模型 → 当作 JSON 请求体解析并校验。
+        字段不合法（比如 name 为空）会直接返回 422，根本不会进函数体。
+
+    流程：
+        1. 先查重名 —— 给用户一个清楚的 409，而不是等数据库抛出难懂的约束错误
+        2. 用 payload.model_dump() 把 Pydantic 模型转成 dict，** 展开后传给 Project()
+        3. db.add → db.commit → db.refresh 三连
+    """
+
+    # db.scalar(...) 取第一条结果（没有就是 None）
     exists = db.scalar(select(Project).where(Project.name == payload.name))
     if exists:
+        # HTTPException：抛出后 FastAPI 自动转成对应状态码的 JSON 响应
+        # 格式：{"detail": "项目名 xxx 已存在"}
         raise HTTPException(status_code=409, detail=f"项目名 {payload.name} 已存在")
+
+    # model_dump() 把 {"name": "...", "description": "..."} 变成 dict
+    # Project(**dict) 等价于 Project(name=..., description=...)
     project = Project(**payload.model_dump())
+
+    # add    ：把对象放进会话（此时还没写库，只是"登记待插入"）
+    # commit ：真正执行 INSERT，事务提交
+    # refresh：INSERT 后自增的 id 和数据库默认值（created_at）还没同步到对象上，
+    #           refresh 会重新 SELECT 一遍，把这些值补回来
+    #           —— 不 refresh 的话，返回的 created_at 会是 None，响应体里就缺字段
     db.add(project)
     db.commit()
     db.refresh(project)
     return project
 
 
+# ========== 3. 详情 ==========
+# 路径里的 {project_id} 会被 FastAPI 按函数参数名自动绑定：
+# 请求 GET /api/projects/5 → project_id=5（并且自动转成 int）
 @router.get("/{project_id}", response_model=ProjectOut, summary="项目详情")
 def get_project(project_id: int, db: Session = Depends(get_db)):
+    # db.get(模型, 主键值) 是最直接的按主键查询，比 select(...).where(...) 更短
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
     return project
 
 
+# ========== 4. 更新 ==========
+# 这里用 PATCH 而不是 PUT，是刻意的：
+#   PUT   = 整体替换，没传的字段会被清空
+#   PATCH = 部分更新，只改传了的字段
+# 对"改个描述"这种场景，PATCH 更合适，也不会误伤别的字段。
 @router.patch("/{project_id}", response_model=ProjectOut, summary="更新项目")
 def update_project(project_id: int, payload: ProjectUpdate, db: Session = Depends(get_db)):
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+
+    # model_dump(exclude_unset=True) 是 PATCH 的关键：
+    #   它只返回"请求里确实带了"的字段。
+    #   比如只传 {"description": "新描述"}，这里就只得到 {"description": "新描述"}，
+    #   不会把 name=None 也带进来（否则 name 会被改成 None，直接违反非空约束）。
+    #
+    # setattr 逐个赋值到 ORM 对象上，SQLAlchemy 会发现属性变了，
+    # commit 时只 UPDATE 变化的列。
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(project, field, value)
+
     db.commit()
     db.refresh(project)
     return project
 
 
+# ========== 5. 删除 ==========
+# status_code=204：删除成功没有响应体（No Content），这是 REST 规范
 @router.delete("/{project_id}", status_code=204, summary="删除项目")
 def delete_project(project_id: int, db: Session = Depends(get_db)):
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+
+    # 只写了删项目这一句，但 models.py 里 Project.cases 配了
+    # cascade="all, delete-orphan"，所以它下面的用例会被一起删掉。
+    # 如果不配 cascade，这里会报外键约束错误，或者留下孤立用例。
     db.delete(project)
     db.commit()
