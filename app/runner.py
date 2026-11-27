@@ -95,13 +95,48 @@ def _parse_body(raw: str, method: str) -> Any:
         return raw
 
 
-def execute_case(case: Case, timeout: float = DEFAULT_TIMEOUT) -> dict:
+def _build_url(url: str, base_url: str | None) -> str:
+    """
+    把用例里的 url 拼成最终地址。三种情况：
+
+        1. 完整地址（https://...）→ 原样使用，环境对它不生效
+           好处：某条用例想固定打一个外部接口时，不受环境影响
+        2. 含 {base_url} 占位   → 把占位替换成环境地址
+           这是最初设计预留的写法，保留兼容
+        3. 相对路径（/login）   → 环境地址 + 路径
+           最常见的情况。没有环境时原样返回，
+           httpx 会报"缺协议"，这个错误会如实写进执行记录
+    """
+    url = (url or "").strip()
+    if url.startswith(("http://", "https://")):
+        return url
+
+    if "{base_url}" in url:
+        if not base_url:
+            return url          # 没环境就原样，让 httpx 报错，错误会进记录
+        return url.replace("{base_url}", base_url.rstrip("/"))
+
+    if base_url:
+        # 两侧斜杠各去一个，避免拼出 http://host//login 这种双斜杠
+        return base_url.rstrip("/") + "/" + url.lstrip("/")
+
+    return url
+
+
+def execute_case(
+    case: Case,
+    base_url: str | None = None,
+    common_headers: str | None = None,
+    timeout: float = DEFAULT_TIMEOUT,
+) -> dict:
     """
     执行一条用例，返回结果字典。
 
     参数：
-        case    ：models.Case 的实例（或任何有相同属性的对象，方便测试时造假数据）
-        timeout ：本次执行允许的最长等待秒数
+        case           ：models.Case 的实例（或任何有相同属性的对象，方便测试时造假数据）
+        base_url       ：环境根地址。用例 url 是相对路径时用它拼；完整地址时它不生效
+        common_headers ：环境公共请求头 JSON，用例自己的 headers 会覆盖同名项
+        timeout        ：本次执行允许的最长等待秒数
 
     返回的字典结构（后面存 executions 表时，字段基本一一对应）：
         {
@@ -123,9 +158,16 @@ def execute_case(case: Case, timeout: float = DEFAULT_TIMEOUT) -> dict:
 
     # ---------- 1. 从用例里准备请求参数 ----------
     method = (case.method or "GET").upper()      # 统一转大写，避免 "get"/"Get" 混用
-    headers = _parse_headers(case.headers)
+
+    # 请求头是"两层合并"：环境公共头打底，用例自己的头覆盖上来。
+    # update 的顺序决定优先级 —— 后更新的赢，所以用例的放在后面。
+    headers = _parse_headers(common_headers)
+    headers.update(_parse_headers(case.headers))
+
     body = _parse_body(case.body, method)
-    url = case.url
+
+    # URL 同样分两层：相对路径由环境补域名，完整地址则环境不生效
+    url = _build_url(case.url, base_url)
 
     # 默认补一个 User-Agent。某些服务会拒绝没有 UA 的请求，
     # 补上能减少"莫名其妙 403"的情况。

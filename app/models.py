@@ -177,6 +177,12 @@ class Execution(Base):
     # 这是 executions 表最高频的查询，值这个索引。
     case_id: Mapped[int] = mapped_column(ForeignKey("cases.id"), index=True)
 
+    # ---- 这次用的是哪个环境 ----
+    # env_id 允许空：没配环境、或用例写的是完整地址时，都是 NULL
+    env_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # env_name 是冗余副本：环境事后被改名或删除，历史记录里仍能看到当时的名字
+    env_name: Mapped[str] = mapped_column(String(100), default="")
+
     # ---- 结论 ----
     # Boolean 在 SQLite 里实际存 0/1，读出来自动转 True/False
     passed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -203,3 +209,38 @@ class Execution(Base):
 
     # ---- 反向关系 ----
     case: Mapped["Case"] = relationship(back_populates="executions")
+
+
+# ============================================================
+# 表 4：environments（执行环境）
+# ============================================================
+class Environment(Base):
+    """
+    一个 Environment = 一套"根地址 + 公共请求头"。
+
+    它解决的是这个问题：
+        用例里只写 /login（相对路径），域名由环境提供。
+        测试环境是 http://test.xxx.com，生产是 https://api.xxx.com，
+        同一条用例切环境就能跑，不用逐条改用例的 url。
+
+    is_default 标记"不指名时用哪个"：
+        执行接口不传 env_id 时，自动取 is_default=True 的那一个。
+    """
+
+    __tablename__ = "environments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True, index=True, comment="环境名称")
+
+    # 只存"根地址"，不带路径。执行时和用例的 /login 拼起来：
+    #   http://test.xxx.com  +  /login  →  http://test.xxx.com/login
+    base_url: Mapped[str] = mapped_column(String(300), comment="环境根地址")
+
+    # 公共请求头：这套环境下所有请求都要带的头（比如 Authorization）。
+    # 用例自己的 headers 优先级更高，会覆盖这里的同名头。
+    headers: Mapped[str] = mapped_column(Text, default="{}", comment="公共请求头 JSON")
+
+    # 是否默认环境。全系统只允许一个 True，由接口层保证
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

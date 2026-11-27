@@ -168,6 +168,8 @@ class ExecutionOut(BaseModel):
 
     id: int
     case_id: int
+    env_id: int | None
+    env_name: str
     passed: bool
     reason: str
     expected_status: int
@@ -176,3 +178,37 @@ class ExecutionOut(BaseModel):
     response_body: str
     error: str | None
     executed_at: datetime
+
+
+# ============================================================
+# 执行环境：三套模型（套路和项目/用例完全一样）
+# ============================================================
+class EnvironmentCreate(BaseModel):
+    """新建环境。base_url 必填，因为它是这个环境存在的意义。"""
+
+    name: str = Field(..., min_length=1, max_length=100, description="环境名称")
+    base_url: str = Field(..., min_length=1, max_length=300, description="根地址，如 http://127.0.0.1:8000")
+    headers: str = Field("{}", description="公共请求头 JSON")
+    is_default: bool = Field(False, description="是否设为默认环境")
+
+
+class EnvironmentUpdate(BaseModel):
+    """更新环境，全部可选。"""
+
+    name: str | None = Field(None, min_length=1, max_length=100)
+    base_url: str | None = Field(None, min_length=1, max_length=300)
+    headers: str | None = None
+    is_default: bool | None = None
+
+
+class EnvironmentOut(BaseModel):
+    """环境响应体。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    base_url: str
+    headers: str
+    is_default: bool
+    created_at: datetime

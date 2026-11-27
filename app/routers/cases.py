@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Case, Execution, Project
+from ..models import Case, Environment, Execution, Project
 from ..schemas import CaseCreate, CaseOut, CaseUpdate, ExecutionOut
 from ..runner import execute_case as run_case
 
@@ -132,25 +132,52 @@ def delete_case(case_id: int, db: Session = Depends(get_db)):
 # 注意：这里是"同步阻塞"执行 —— 请求期间这个工作线程一直等着被测服务响应。
 # 单条跑够用；以后要做批量执行，得改成异步或丢后台任务，那是后面阶段的事。
 @router.post("/{case_id}/execute", response_model=ExecutionOut, summary="执行用例")
-def execute_case_api(case_id: int, db: Session = Depends(get_db)):
+def execute_case_api(
+    case_id: int,
+    # 不传就用默认环境；传了就用指定的那个
+    env_id: int | None = Query(None, description="执行环境 id，不传则使用默认环境"),
+    db: Session = Depends(get_db),
+):
     """
     跑一次真实请求，把结果落库，再把结果返回。
 
-    整个流程只有四步：
+    流程：
         1. 查用例，不存在直接 404
-        2. 交给执行器（它保证不抛异常，一定返回结果）
-        3. 把结果写进 executions 表
-        4. 返回这条执行记录
+        2. 决定用哪个环境（指定的 / 默认的 / 都没有）
+        3. 交给执行器（它保证不抛异常，一定返回结果）
+        4. 结果连同"用了哪个环境"一起写进 executions
+        5. 返回这条执行记录
     """
     case = db.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")
 
-    # run_case 就是 app/runner.py 里那个 execute_case，这里起了别名避免和函数名撞车
-    outcome = run_case(case)
+    # ---- 决定本次执行的环境 ----
+    environment: Environment | None = None
+    if env_id is not None:
+        # 明确指定了，就必须存在。这里不悄悄降级成"没有环境"，
+        # 否则用户会以为在用 A 环境，实际什么都没用，很难排查。
+        environment = db.get(Environment, env_id)
+        if not environment:
+            raise HTTPException(status_code=404, detail=f"环境 {env_id} 不存在")
+    else:
+        # 没指定就取默认环境；一个都没有时保持 None，
+        # 此时若用例是相对路径，执行器会如实报"缺协议"
+        environment = db.scalar(
+            select(Environment).where(Environment.is_default.is_(True))
+        )
+
+    # run_case 就是 app/runner.py 里那个 execute_case，起了别名避免和函数名撞车
+    outcome = run_case(
+        case,
+        base_url=environment.base_url if environment else None,
+        common_headers=environment.headers if environment else None,
+    )
 
     execution = Execution(
         case_id=case.id,
+        env_id=environment.id if environment else None,
+        env_name=environment.name if environment else "",
         passed=outcome["passed"],
         reason=outcome["reason"],
         expected_status=outcome["expected_status"],

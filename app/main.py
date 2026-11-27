@@ -30,7 +30,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, engine
-from .routers import cases, projects
+from .routers import cases, environments, projects
 
 # ========== 1. 建表 ==========
 # create_all 会读取 Base.metadata 里登记的所有表（Project、Case），
@@ -83,6 +83,7 @@ app.add_middleware(
 # 否则 "stats" 会被当成 case_id 去解析，直接 422。
 app.include_router(projects.router)
 app.include_router(cases.router)
+app.include_router(environments.router)
 
 
 # ========== 5. 健康检查 ==========
