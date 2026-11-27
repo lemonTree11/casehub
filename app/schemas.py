@@ -149,3 +149,30 @@ class CaseOut(BaseModel):
     priority: str
     created_at: datetime
     updated_at: datetime
+
+
+# ============================================================
+# 执行记录
+# ============================================================
+class ExecutionOut(BaseModel):
+    """
+    执行结果的响应体。
+    字段和 executions 表一一对应，前端拿到就能显示"过没过、为什么没过、花了多久"。
+
+    actual_status 和 error 都允许为空（None），因为：
+        - 连不上服务器时没有状态码（actual_status=None）
+        - 正常执行完没有异常（error=None）
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    case_id: int
+    passed: bool
+    reason: str
+    expected_status: int
+    actual_status: int | None
+    elapsed_ms: int
+    response_body: str
+    error: str | None
+    executed_at: datetime

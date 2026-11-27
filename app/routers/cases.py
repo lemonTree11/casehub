@@ -19,8 +19,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Case, Project
-from ..schemas import CaseCreate, CaseOut, CaseUpdate
+from ..models import Case, Execution, Project
+from ..schemas import CaseCreate, CaseOut, CaseUpdate, ExecutionOut
+from ..runner import execute_case as run_case
 
 router = APIRouter(prefix="/api/cases", tags=["用例"])
 
@@ -122,3 +123,66 @@ def delete_case(case_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="用例不存在")
     db.delete(case)
     db.commit()
+
+
+# ========== 6. 执行用例 ==========
+# 路径比 /api/cases/{case_id} 多一段，FastAPI 按路径段数匹配，
+# 不会和上面的详情接口抢路由。
+#
+# 注意：这里是"同步阻塞"执行 —— 请求期间这个工作线程一直等着被测服务响应。
+# 单条跑够用；以后要做批量执行，得改成异步或丢后台任务，那是后面阶段的事。
+@router.post("/{case_id}/execute", response_model=ExecutionOut, summary="执行用例")
+def execute_case_api(case_id: int, db: Session = Depends(get_db)):
+    """
+    跑一次真实请求，把结果落库，再把结果返回。
+
+    整个流程只有四步：
+        1. 查用例，不存在直接 404
+        2. 交给执行器（它保证不抛异常，一定返回结果）
+        3. 把结果写进 executions 表
+        4. 返回这条执行记录
+    """
+    case = db.get(Case, case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="用例不存在")
+
+    # run_case 就是 app/runner.py 里那个 execute_case，这里起了别名避免和函数名撞车
+    outcome = run_case(case)
+
+    execution = Execution(
+        case_id=case.id,
+        passed=outcome["passed"],
+        reason=outcome["reason"],
+        expected_status=outcome["expected_status"],
+        actual_status=outcome["actual_status"],
+        elapsed_ms=outcome["elapsed_ms"],
+        response_body=outcome["response_body"],
+        error=outcome["error"],
+    )
+    db.add(execution)
+    db.commit()
+    db.refresh(execution)   # 补回自增 id 和数据库填的 executed_at
+    return execution
+
+
+# ========== 7. 执行历史 ==========
+@router.get("/{case_id}/executions", response_model=list[ExecutionOut], summary="执行历史")
+def list_executions(
+    case_id: int,
+    # limit 带上下限：ge=1 至少 1 条，le=100 最多 100 条。
+    # 没有上限的话，一个传 limit=99999 的请求就能把库拖慢。
+    limit: int = Query(20, ge=1, le=100, description="最多返回多少条，默认 20"),
+    db: Session = Depends(get_db),
+):
+    """查某条用例的执行记录，最新的排在最前面。"""
+    case = db.get(Case, case_id)
+    if not case:
+        raise HTTPException(status_code=404, detail="用例不存在")
+
+    stmt = (
+        select(Execution)
+        .where(Execution.case_id == case_id)
+        .order_by(Execution.id.desc())   # 倒序：最近一次在最上面
+        .limit(limit)
+    )
+    return db.scalars(stmt).all()

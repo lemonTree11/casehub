@@ -26,7 +26,7 @@ from datetime import datetime
 #   String(n)    ：变长字符串，n 是最大长度
 #   Text         ：长文本，不限制长度
 #   func         ：SQL 函数入口，func.now() 会被翻译成数据库的 NOW()
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, func
 
 # Mapped        ：类型标注，声明"这一列在 Python 里是什么类型"
 # mapped_column ：真正定义列的地方（替代老版本的 Column）
@@ -146,3 +146,60 @@ class Case(Base):
     # ---- 反向关系 ----
     # 和 Project.cases 配对，构成双向导航：case.project 能拿到所属项目对象
     project: Mapped["Project"] = relationship(back_populates="cases")
+
+    # ---- 执行记录（一对多）----
+    # 一条用例可以被执行很多次，每次都留一条 Execution。
+    # cascade="all, delete-orphan"：删用例时连带删掉它的执行历史。
+    # 不配的话，删用例会因为 executions 的外键约束直接报错。
+    executions: Mapped[list["Execution"]] = relationship(
+        back_populates="case", cascade="all, delete-orphan"
+    )
+
+
+# ============================================================
+# 表 3：executions（执行记录）
+# ============================================================
+class Execution(Base):
+    """
+    一条 Execution = 某条用例的"一次执行结果"。
+
+    用例回答"要测什么"，执行记录回答"这次测出来怎么样"。
+    两者分开存的原因：
+        - 一条用例会被反复执行，历史要留着，才能看出"是不是刚改完就挂了"
+        - 执行结果字段多（耗时、实际状态码、响应预览），塞进 cases 表会把表撑胖
+    """
+
+    __tablename__ = "executions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    # 外键指向用例。index=True 让"查某条用例的历史"走索引 ——
+    # 这是 executions 表最高频的查询，值这个索引。
+    case_id: Mapped[int] = mapped_column(ForeignKey("cases.id"), index=True)
+
+    # ---- 结论 ----
+    # Boolean 在 SQLite 里实际存 0/1，读出来自动转 True/False
+    passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # 判定理由：通过时是"全部断言通过"，失败时是具体差异
+    reason: Mapped[str] = mapped_column(Text, default="")
+
+    # ---- 关键数字 ----
+    expected_status: Mapped[int] = mapped_column(Integer, default=200)
+    # 网络层直接失败（连不上）时没有状态码，所以必须允许 NULL
+    actual_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    elapsed_ms: Mapped[int] = mapped_column(Integer, default=0)
+
+    # ---- 响应预览 ----
+    # runner 已截断到 2000 字，这里只做存档，不存完整响应
+    response_body: Mapped[str] = mapped_column(Text, default="")
+
+    # ---- 异常信息 ----
+    # 正常为 NULL；异常时存类名，如 "ConnectError" / "TimeoutException"
+    error: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
+    # ---- 执行时间 ----
+    # 由数据库在插入时填当前时间，程序不用管
+    executed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+    # ---- 反向关系 ----
+    case: Mapped["Case"] = relationship(back_populates="executions")
