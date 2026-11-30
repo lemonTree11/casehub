@@ -178,7 +178,8 @@
     background: #fff;
     width: 100%;
   }
-  .field input:focus, .field select:focus { outline: 2px solid var(--blue-soft); border-color: var(--blue); }
+  .field input:focus, .field select:focus, .field textarea:focus { outline: 2px solid var(--blue-soft); border-color: var(--blue); }
+  .field textarea { resize: vertical; min-height: 42px; line-height: 1.55; }
 
   /* ---------- 表格 ---------- */
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -186,6 +187,16 @@
   th { color: var(--muted); font-weight: 500; background: #fafbfd; }
   tr:last-child td { border-bottom: none; }
   td.mono, .mono { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+  /* 用例标题下面的描述，单行省略，不撑高行 */
+  .case-desc {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 3px;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   /* ---------- 徽章 ---------- */
   .badge {
@@ -319,7 +330,29 @@
                   <input v-model="newCase.url" placeholder="/users/1 或 https://httpbin.org/ip" required />
                 </div>
               </div>
-              <!-- 第二行：期望状态码 / 期望响应体 / 优先级 / 添加 -->
+
+              <!-- 第二行：用例描述 -->
+              <div class="form-row" style="margin-top:12px">
+                <div class="field" style="flex:1">
+                  <label>用例描述</label>
+                  <input v-model="newCase.description" placeholder="这条用例在验证什么？如：密码错误时应返回 401 并提示认证失败" />
+                </div>
+              </div>
+
+              <!-- 第三行：请求头 / 请求体 -->
+              <div class="form-row" style="margin-top:12px;align-items:flex-start">
+                <div class="field" style="flex:1;min-width:260px">
+                  <label>请求头 JSON（留空则只用环境公共头）</label>
+                  <textarea v-model="newCase.headers" rows="3"
+                            placeholder='{"Content-Type": "application/json"}'></textarea>
+                </div>
+                <div class="field" style="flex:1;min-width:260px">
+                  <label>请求体（留空表示不发送）</label>
+                  <textarea v-model="newCase.body" rows="3" :placeholder="bodyPlaceholder"></textarea>
+                </div>
+              </div>
+
+              <!-- 第四行：期望状态码 / 期望响应体 / 优先级 / 添加 -->
               <div class="form-row" style="margin-top:12px">
                 <div class="field" style="width:120px">
                   <label>期望状态码</label>
@@ -359,7 +392,10 @@
               <tbody>
                 <tr v-for="c in cases" :key="c.id">
                   <td class="muted">{{ c.id }}</td>
-                  <td>{{ c.title }}</td>
+                  <td>
+                    <div>{{ c.title }}</div>
+                    <div v-if="c.description" class="case-desc" :title="c.description">{{ c.description }}</div>
+                  </td>
                   <td><span class="badge b-p2">{{ c.method }}</span></td>
                   <td class="mono">{{ c.url }}</td>
                   <td>{{ c.expected_status }}</td>
@@ -531,8 +567,9 @@ createApp({
       showProjectForm: false,
       newProject: { name: '' },
       newCase: {
-        title: '', method: 'GET', url: '', expected_status: 200,
-        expected_body: '', priority: 'P2'
+        title: '', description: '', method: 'GET', url: '',
+        headers: '', body: '',
+        expected_status: 200, expected_body: '', priority: 'P2'
       },
       lastResults: {},
       runSummary: null,
@@ -558,6 +595,14 @@ createApp({
       if (this.currentEnvId === null) return '';
       const e = this.environments.find(x => x.id === this.currentEnvId);
       return e ? e.base_url : '';
+    },
+    // 请求体输入框的占位提示，跟着请求方法变
+    bodyPlaceholder() {
+      const m = this.newCase.method;
+      if (m === 'GET' || m === 'DELETE') {
+        return m + ' 请求一般不发送请求体，留空即可';
+      }
+      return '{"username": "admin", "password": "123456"}';
     }
   },
 
@@ -667,6 +712,20 @@ createApp({
     // ---------- 用例 ----------
     async createCase() {
       if (!this.newCase.title.trim() || !this.newCase.url.trim()) return;
+
+      // 请求头必须是合法 JSON。
+      // 后端 runner 遇到坏 JSON 会静默降级成空头继续发请求，
+      // 用户只会看到"怎么鉴权头没带上"，很难定位，所以这里提前挡住。
+      const headers = this.newCase.headers.trim();
+      if (headers) {
+        try {
+          JSON.parse(headers);
+        } catch (e) {
+          this.notify('请求头不是合法 JSON：注意要双引号、末尾别留逗号', true);
+          return;
+        }
+      }
+
       this.busy = true;
       try {
         await this.api('/api/cases', {
@@ -674,15 +733,22 @@ createApp({
           body: JSON.stringify({
             project_id: this.currentProjectId,
             title: this.newCase.title.trim(),
+            description: this.newCase.description.trim(),
             method: this.newCase.method,
             url: this.newCase.url.trim(),
+            headers: headers || '{}',   // 空则传 {}，后端默认值也是这个
+            body: this.newCase.body,
             expected_status: this.newCase.expected_status || 200,
             expected_body: this.newCase.expected_body || '',
             priority: this.newCase.priority
           })
         });
+        // 清空文本字段，保留方法和优先级，方便连续录入同类用例
         this.newCase.title = '';
         this.newCase.url = '';
+        this.newCase.description = '';
+        this.newCase.headers = '';
+        this.newCase.body = '';
         await this.loadCases();
         this.notify('用例已添加');
       } catch (e) {
