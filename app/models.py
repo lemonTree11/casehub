@@ -5,9 +5,17 @@
 一个类属性 = 一个列。建表、查询、增删改都由 SQLAlchemy 自动翻译成 SQL，
 你不需要手写 CREATE TABLE / SELECT。
 
-目前两张表：
-    projects —— 被测项目，一个项目下面挂多条用例
-    cases    —— 接口测试用例
+目前四张表：
+    projects     —— 被测项目，一个项目下面挂多条用例
+    cases        —— 接口测试用例（怎么发请求 + 期望什么结果）
+    executions   —— 每一次执行的记录（一条用例会被跑很多次，历史要留着）
+    environments —— 执行环境（根域名 + 公共请求头），让同一批用例能切环境跑
+
+表与表的关系：
+    projects  1 ── N  cases        （删项目连带删用例）
+    cases     1 ── N  executions   （删用例连带删执行历史）
+    executions 和 environments 之间**没有外键**，只存 env_id 和 env_name 的副本。
+        这是刻意的：环境后来被改名或删掉，历史记录里仍要能看到"当时用的是哪个环境"。
 
 设计上的两个选择（很重要，后面会反复遇到）：
     1. headers / body 用 Text 存 JSON 字符串，不做结构化拆分。

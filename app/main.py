@@ -1,11 +1,12 @@
 """
 【这个文件是干什么的】应用入口 —— 把所有零件装配成一个能跑的服务。
 
-它是整个项目的"总装车间"，依次做四件事：
-    1. 建表        ：让数据库里存在 projects / cases 这两张表
+它是整个项目的"总装车间"，依次做五件事：
+    1. 建表        ：让数据库里存在 projects / cases / executions / environments 四张表
     2. 造 app      ：创建 FastAPI 应用对象，设标题、描述、版本
     3. 装中间件    ：加 CORS，让前端能跨域调接口
-    4. 挂路由      ：把 projects / cases 两组接口注册进来
+    4. 挂路由      ：把 projects / cases / environments 三组接口注册进来
+    5. 挂前端      ：把 static 目录暴露成静态资源，并让 "/" 返回页面
 
 【启动方式】
     .venv\\Scripts\\python.exe -m uvicorn app.main:app --reload --port 8000
