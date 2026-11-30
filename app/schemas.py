@@ -212,3 +212,38 @@ class EnvironmentOut(BaseModel):
     headers: str
     is_default: bool
     created_at: datetime
+
+
+# ============================================================
+# 批量执行
+# ============================================================
+class RunCaseResult(BaseModel):
+    """
+    批量执行时，单条用例的结果摘要。
+    注意这里没带 response_body —— 批量跑时返回完整响应体会让响应包非常大，
+    要看细节去 /api/cases/{id}/executions 翻单条记录。
+    """
+
+    case_id: int
+    title: str
+    passed: bool
+    actual_status: int | None
+    elapsed_ms: int
+    error: str | None
+    reason: str
+
+
+class RunSummary(BaseModel):
+    """
+    一次批量执行的汇总。
+    前端拿到这个结构，直接就能渲染"共 12 条，通过 9 条，失败 3 条"的看板。
+    """
+
+    project_id: int
+    env_id: int | None
+    env_name: str
+    total: int
+    passed: int
+    failed: int
+    duration_ms: int
+    results: list[RunCaseResult]

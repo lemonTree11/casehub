@@ -17,7 +17,9 @@
     DELETE /api/projects/{id}     删除（连带删下面的用例）
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 # select：SQLAlchemy 2.0 的查询构造器，写法是 select(模型).where(条件)
 from sqlalchemy import select
@@ -26,8 +28,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Project
-from ..schemas import ProjectCreate, ProjectOut, ProjectUpdate
+from ..models import Case, Environment, Execution, Project
+from ..schemas import (
+    ProjectCreate,
+    ProjectOut,
+    ProjectUpdate,
+    RunCaseResult,
+    RunSummary,
+)
+from ..runner import execute_case as run_case
 
 # ========== 创建路由对象 ==========
 # APIRouter 相当于"一组接口的容器"，最后在 main.py 里 include_router 挂到 app 上。
@@ -152,3 +161,101 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
     # 如果不配 cascade，这里会报外键约束错误，或者留下孤立用例。
     db.delete(project)
     db.commit()
+
+
+# ========== 6. 批量执行 ==========
+# 路径比 /api/projects/{project_id} 多一段，按路径段数匹配，不冲突。
+#
+# 注意：这是同步串行执行 —— 请求进来后，这个工作线程一条一条跑完才返回。
+# 10 条用例、每条 1 秒，响应就要等 10 秒；被测服务慢的话更久。
+# 开发期够用；要做几百条的大批量，得改成后台任务 + 轮询进度（后面阶段再说）。
+@router.post("/{project_id}/run", response_model=RunSummary, summary="批量执行项目下所有用例")
+def run_project(
+    project_id: int,
+    env_id: int | None = Query(None, description="执行环境 id，不传则使用默认环境"),
+    db: Session = Depends(get_db),
+):
+    """
+    把项目下的用例全跑一遍，返回汇总 + 每条明细。
+
+    三个设计取舍：
+        1. 用例为空时返回 total=0，而不是报错 —— "跑一个空项目"本身是合法操作
+        2. 所有执行记录最后一次性 commit，而不是每条都 commit ——
+           10 条变 1 次写盘，事务开销小得多
+        3. 结果按用例 id 升序 —— 和创建顺序一致，方便对照
+    """
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    cases = db.scalars(
+        select(Case).where(Case.project_id == project_id).order_by(Case.id)
+    ).all()
+
+    # ---- 决定环境（和不传 env_id 的单条执行是同一套规则）----
+    environment: Environment | None = None
+    if env_id is not None:
+        environment = db.get(Environment, env_id)
+        if not environment:
+            raise HTTPException(status_code=404, detail=f"环境 {env_id} 不存在")
+    else:
+        environment = db.scalar(
+            select(Environment).where(Environment.is_default.is_(True))
+        )
+
+    base_url = environment.base_url if environment else None
+    common_headers = environment.headers if environment else None
+
+    started = time.perf_counter()
+    results: list[RunCaseResult] = []
+
+    for case in cases:
+        # 单条执行器只管"发请求 + 判断"，落库在这一层统一做
+        outcome = run_case(case, base_url=base_url, common_headers=common_headers)
+
+        db.add(
+            Execution(
+                case_id=case.id,
+                env_id=environment.id if environment else None,
+                env_name=environment.name if environment else "",
+                passed=outcome["passed"],
+                reason=outcome["reason"],
+                expected_status=outcome["expected_status"],
+                actual_status=outcome["actual_status"],
+                elapsed_ms=outcome["elapsed_ms"],
+                response_body=outcome["response_body"],
+                error=outcome["error"],
+            )
+        )
+
+        results.append(
+            RunCaseResult(
+                case_id=case.id,
+                title=case.title,
+                passed=outcome["passed"],
+                actual_status=outcome["actual_status"],
+                elapsed_ms=outcome["elapsed_ms"],
+                error=outcome["error"],
+                reason=outcome["reason"],
+            )
+        )
+
+    # 所有执行记录一次性提交。
+    # run_case 保证不抛异常，所以正常情况下这里一定完整写完；
+    # 万一中间出意外，整个事务回滚 —— 宁可一条不记，也不要只记一半，
+    # 否则历史里的"通过率"就失真了。
+    db.commit()
+
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    passed_count = sum(1 for r in results if r.passed)
+
+    return RunSummary(
+        project_id=project_id,
+        env_id=environment.id if environment else None,
+        env_name=environment.name if environment else "",
+        total=len(results),
+        passed=passed_count,
+        failed=len(results) - passed_count,
+        duration_ms=duration_ms,
+        results=results,
+    )
