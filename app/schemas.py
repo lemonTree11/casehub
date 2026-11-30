@@ -247,3 +247,42 @@ class RunSummary(BaseModel):
     failed: int
     duration_ms: int
     results: list[RunCaseResult]
+
+
+# ============================================================
+# 项目统计
+# ============================================================
+class TrendPoint(BaseModel):
+    """趋势图上的一个点：某一天跑了多少次、过了多少次、通过率多少。"""
+
+    date: str
+    total: int
+    passed: int
+    pass_rate: float
+
+
+class ProjectStats(BaseModel):
+    """
+    项目统计。
+
+    两个口径必须分清楚，否则数字会互相矛盾：
+
+        last_pass / last_fail / pass_rate
+            → 按"每条用例最近一次执行"算。一条用例不管跑过多少次，
+              只按它最后一次的状态计入。得出的通过率代表**当前健康度**。
+
+        trend
+            → 按天统计。当天所有执行记录都计入，反映**历史活跃度和稳定性**。
+
+    所以可能出现"当前通过率 100%，但昨天只有 50%"的情况 —— 不是矛盾，
+    而是说明昨天挂了、今天修好了。
+    """
+
+    project_id: int
+    total_cases: int
+    never_run: int
+    last_pass: int
+    last_fail: int
+    pass_rate: float
+    priority_breakdown: dict[str, int]
+    trend: list[TrendPoint]

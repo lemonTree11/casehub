@@ -22,7 +22,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 # select：SQLAlchemy 2.0 的查询构造器，写法是 select(模型).where(条件)
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
 # Session：会话类型，只用来做类型标注，方便 IDE 提示
 from sqlalchemy.orm import Session
@@ -32,9 +32,11 @@ from ..models import Case, Environment, Execution, Project
 from ..schemas import (
     ProjectCreate,
     ProjectOut,
+    ProjectStats,
     ProjectUpdate,
     RunCaseResult,
     RunSummary,
+    TrendPoint,
 )
 from ..runner import execute_case as run_case
 
@@ -258,4 +260,89 @@ def run_project(
         failed=len(results) - passed_count,
         duration_ms=duration_ms,
         results=results,
+    )
+
+
+# ========== 7. 项目统计 ==========
+# 只读接口，不改任何数据，纯粹是把 executions 表里的原料做成一张"体检报告"。
+@router.get("/{project_id}/stats", response_model=ProjectStats, summary="项目统计")
+def project_stats(project_id: int, db: Session = Depends(get_db)):
+    """
+    给一个项目做体检，回答四个问题：
+        1. 一共有多少条用例？按优先级怎么分布？
+        2. 有多少条从来没跑过？
+        3. 按"每条用例最近一次"算，现在通过几条、挂几条？
+        4. 最近几天每天跑了多少、通过率多少？
+    """
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    cases = db.scalars(select(Case).where(Case.project_id == project_id)).all()
+    total = len(cases)
+    case_ids = [c.id for c in cases]
+
+    # ---- 每条用例的"最近一次执行" ----
+    # 思路：先分组取每条用例的最大 execution id（id 是自增的，最大即最新），
+    # 再用这个 id 集合反查记录。一条用例跑了 20 次，这里只认最后那一次。
+    latest = []
+    if case_ids:
+        latest_ids = (
+            select(func.max(Execution.id))
+            .where(Execution.case_id.in_(case_ids))
+            .group_by(Execution.case_id)
+        )
+        latest = db.scalars(select(Execution).where(Execution.id.in_(latest_ids))).all()
+
+    last_pass = sum(1 for e in latest if e.passed)
+    last_fail = len(latest) - last_pass
+    never_run = total - len(latest)
+    pass_rate = round(last_pass / len(latest), 4) if latest else 0.0
+
+    # ---- 优先级分布 ----
+    priority_breakdown: dict[str, int] = {}
+    for c in cases:
+        priority_breakdown[c.priority] = priority_breakdown.get(c.priority, 0) + 1
+
+    # ---- 按天趋势 ----
+    # func.date() 把时间戳截成 'YYYY-MM-DD'，然后按它分组。
+    # case((条件, 1), else_=0) 是 SQL 里的三元：通过计 1、失败计 0，
+    # 这样 sum 出来就是"当天通过了几次"。
+    trend: list[TrendPoint] = []
+    if case_ids:
+        rows = db.execute(
+            select(
+                func.date(Execution.executed_at).label("day"),
+                func.count().label("total"),
+                func.sum(
+                    case((Execution.passed.is_(True), 1), else_=0)
+                ).label("passed"),
+            )
+            .where(Execution.case_id.in_(case_ids))
+            .group_by(func.date(Execution.executed_at))
+            .order_by(func.date(Execution.executed_at))
+        ).all()
+
+        # 只留最近 7 个有数据的日子。在 Python 里切片而不是写 SQL 的日期条件，
+        # 是为了不绑定 SQLite 的 date('now','-7 days') 语法，以后换 MySQL 也能跑。
+        for day, day_total, day_passed in rows[-7:]:
+            p = int(day_passed or 0)
+            trend.append(
+                TrendPoint(
+                    date=str(day),
+                    total=day_total,
+                    passed=p,
+                    pass_rate=round(p / day_total, 4) if day_total else 0.0,
+                )
+            )
+
+    return ProjectStats(
+        project_id=project_id,
+        total_cases=total,
+        never_run=never_run,
+        last_pass=last_pass,
+        last_fail=last_fail,
+        pass_rate=pass_rate,
+        priority_breakdown=priority_breakdown,
+        trend=trend,
     )
