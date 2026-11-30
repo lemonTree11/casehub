@@ -51,6 +51,17 @@
   .brand span { color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 6px; }
   .spacer { flex: 1; }
   .env-picker { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  /* 顶栏环境下拉：宽度只跟环境名走，不铺开 */
+  .env-picker select { width: 200px; }
+  /* 当前环境的地址，单独用小字跟在后面，超长省略 */
+  .env-url {
+    color: var(--muted);
+    font-size: 12px;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   select {
     font: inherit;
     padding: 6px 10px;
@@ -58,7 +69,6 @@
     border-radius: 8px;
     background: #fff;
     color: var(--text);
-    min-width: 260px;
   }
 
   /* ---------- 通用按钮 ---------- */
@@ -166,6 +176,7 @@
     border: 1px solid var(--line);
     border-radius: 7px;
     background: #fff;
+    width: 100%;
   }
   .field input:focus, .field select:focus { outline: 2px solid var(--blue-soft); border-color: var(--blue); }
 
@@ -238,11 +249,12 @@
     <div class="env-picker">
       <span>环境</span>
       <select v-model="currentEnvId" :disabled="busy">
-        <option :value="null">（不使用环境）</option>
+        <option :value="null">不使用环境</option>
         <option v-for="e in environments" :key="e.id" :value="e.id">
-          {{ e.name }} · {{ e.base_url }}{{ e.is_default ? '（默认）' : '' }}
+          {{ e.name }}{{ e.is_default ? '（默认）' : '' }}
         </option>
       </select>
+      <span class="env-url" :title="currentEnvBaseUrl">{{ currentEnvBaseUrl }}</span>
     </div>
     <button class="btn" :disabled="busy" @click="loadAll">刷新</button>
   </header>
@@ -293,7 +305,7 @@
                 <label>标题</label>
                 <input v-model="newCase.title" placeholder="如：查询用户详情-正常参数" required />
               </div>
-              <div class="field" style="width:100px">
+              <div class="field" style="width:110px">
                 <label>方法</label>
                 <select v-model="newCase.method">
                   <option>GET</option><option>POST</option><option>PUT</option>
@@ -529,6 +541,12 @@ createApp({
       if (this.currentEnvId === null) return '不使用环境';
       const e = this.environments.find(x => x.id === this.currentEnvId);
       return e ? e.name + '（' + e.base_url + '）' : '—';
+    },
+    // 顶栏右侧显示当前环境地址
+    currentEnvBaseUrl() {
+      if (this.currentEnvId === null) return '';
+      const e = this.environments.find(x => x.id === this.currentEnvId);
+      return e ? e.base_url : '';
     }
   },
 
