@@ -22,15 +22,23 @@
     http://127.0.0.1:8000/api/health ← 健康检查
 """
 
+from pathlib import Path
+
 from fastapi import FastAPI
 
-# CORSMiddleware：跨域中间件。
-# 浏览器有"同源策略"，前端在 5173 端口、后端在 8000 端口，
-# 不加这个中间件，浏览器会拦掉请求并提示 CORS 错误。
+# FileResponse：直接把一个文件当作响应返回（给前端页面用）
+# StaticFiles ：把整个目录当作静态资源挂出去（给 vue.js / 图片 / css 用）
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, engine
 from .routers import cases, environments, projects
+
+# 前端静态文件目录。
+# 用 __file__ 定位而不是写死 "app/static"，是为了无论从哪个工作目录启动都能找到。
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # ========== 1. 建表 ==========
 # create_all 会读取 Base.metadata 里登记的所有表（Project、Case），
@@ -84,6 +92,18 @@ app.add_middleware(
 app.include_router(projects.router)
 app.include_router(cases.router)
 app.include_router(environments.router)
+
+# ========== 前端页面 ==========
+# mount 把 /static 前缀下的请求交给静态文件服务处理，
+# 所以 /static/vue.global.prod.js 会被当成文件直接返回。
+# 注意 mount 只匹配 /static 开头，不会影响 /api 下的任何路由。
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    """根路径返回前端页面。include_in_schema=False 让 /docs 里不显示这个接口。"""
+    return FileResponse(STATIC_DIR / "index.html")
 
 
 # ========== 5. 健康检查 ==========

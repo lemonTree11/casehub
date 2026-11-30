@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CaseHub · 自动化用例管理平台</title>
+<style>
+  :root {
+    --bg: #f5f7fa;
+    --card: #ffffff;
+    --line: #e5e9f0;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --blue: #2563eb;
+    --blue-soft: #eff4ff;
+    --green: #15803d;
+    --green-soft: #ecfdf3;
+    --red: #b91c1c;
+    --red-soft: #fef2f2;
+    --amber: #b45309;
+    --amber-soft: #fffbeb;
+    --radius: 10px;
+    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .1);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, "Segoe UI", sans-serif;
+    font-size: 14px;
+    color: var(--text);
+    background: var(--bg);
+  }
+  #app {
+    display: grid;
+    grid-template-columns: 248px 1fr;
+    grid-template-rows: 56px 1fr;
+    height: 100vh;
+  }
+
+  /* ---------- 顶栏 ---------- */
+  header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 0 18px;
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+  }
+  .brand { font-size: 17px; font-weight: 700; letter-spacing: .3px; }
+  .brand span { color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 6px; }
+  .spacer { flex: 1; }
+  .env-picker { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  select {
+    font: inherit;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text);
+    min-width: 260px;
+  }
+
+  /* ---------- 通用按钮 ---------- */
+  .btn {
+    font: inherit;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--text);
+    padding: 7px 14px;
+    border-radius: 8px;
+    transition: .15s;
+  }
+  .btn:hover { border-color: #cbd5e1; }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+  .btn.primary:hover { background: #1d4ed8; }
+  .btn.danger { color: var(--red); border-color: #fecaca; background: var(--red-soft); }
+  .btn.tiny { padding: 4px 9px; font-size: 12px; border-radius: 6px; }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+  /* ---------- 侧栏 ---------- */
+  aside {
+    background: #fff;
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .side-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px 8px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .inline-form {
+    display: flex;
+    gap: 6px;
+    padding: 0 12px 10px;
+  }
+  .inline-form input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    padding: 6px 9px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+  }
+  .proj-list { list-style: none; margin: 0; padding: 4px 8px; overflow-y: auto; flex: 1; }
+  .proj-list li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    color: var(--text);
+  }
+  .proj-list li:hover { background: #f3f6fb; }
+  .proj-list li.active { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+  .pid { font-size: 11px; color: var(--muted); }
+  .empty { color: var(--muted); font-size: 12px; padding: 12px; text-align: center; }
+
+  /* ---------- 主区 ---------- */
+  main { display: flex; flex-direction: column; overflow: hidden; }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    padding: 10px 18px 0;
+    background: #fff;
+    border-bottom: 1px solid var(--line);
+  }
+  .tabs button {
+    font: inherit;
+    cursor: pointer;
+    border: none;
+    background: none;
+    padding: 9px 16px;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+  }
+  .tabs button.on { color: var(--blue); border-bottom-color: var(--blue); font-weight: 600; }
+
+  .panel { padding: 18px; overflow-y: auto; flex: 1; }
+
+  /* ---------- 卡片 ---------- */
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    padding: 16px;
+    margin-bottom: 16px;
+  }
+  .card h3 { margin: 0 0 12px; font-size: 15px; }
+
+  /* ---------- 表单 ---------- */
+  .form-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; color: var(--muted); }
+  .field input, .field select, .field textarea {
+    font: inherit;
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: #fff;
+  }
+  .field input:focus, .field select:focus { outline: 2px solid var(--blue-soft); border-color: var(--blue); }
+
+  /* ---------- 表格 ---------- */
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; background: #fafbfd; }
+  tr:last-child td { border-bottom: none; }
+  td.mono, .mono { font-family: Consolas, "Courier New", monospace; font-size: 12px; }
+
+  /* ---------- 徽章 ---------- */
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+  .b-pass { background: var(--green-soft); color: var(--green); }
+  .b-fail { background: var(--red-soft); color: var(--red); }
+  .b-none { background: #f3f4f6; color: var(--muted); }
+  .b-p1 { background: var(--amber-soft); color: var(--amber); }
+  .b-p2 { background: #eff6ff; color: #1d4ed8; }
+  .b-p0 { background: #fef2f2; color: #b91c1c; font-weight: 600; }
+
+  /* ---------- 统计卡 ---------- */
+  .stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .stat {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+  }
+  .stat .k { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .stat .v { font-size: 24px; font-weight: 700; }
+  .stat .v.green { color: var(--green); }
+  .stat .v.red { color: var(--red); }
+  .stat .v.blue { color: var(--blue); }
+
+  .rate-bar { height: 8px; border-radius: 4px; background: #eef1f6; overflow: hidden; margin-top: 8px; }
+  .rate-bar i { display: block; height: 100%; background: var(--green); }
+
+  /* ---------- 提示条 ---------- */
+  .toast {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    background: #111827;
+    color: #fff;
+    padding: 10px 16px;
+    border-radius: 9px;
+    font-size: 13px;
+    max-width: 420px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18);
+    z-index: 99;
+  }
+  .toast.err { background: var(--red); }
+
+  .muted { color: var(--muted); }
+  .row-actions { display: flex; gap: 6px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <!-- 顶栏 -->
+  <header>
+    <div class="brand">CaseHub<span>v0.1 · 自动化用例管理</span></div>
+    <div class="spacer"></div>
+    <div class="env-picker">
+      <span>环境</span>
+      <select v-model="currentEnvId" :disabled="busy">
+        <option :value="null">（不使用环境）</option>
+        <option v-for="e in environments" :key="e.id" :value="e.id">
+          {{ e.name }} · {{ e.base_url }}{{ e.is_default ? '（默认）' : '' }}
+        </option>
+      </select>
+    </div>
+    <button class="btn" :disabled="busy" @click="loadAll">刷新</button>
+  </header>
+
+  <!-- 侧栏：项目 -->
+  <aside>
+    <div class="side-head">
+      <span>项目</span>
+      <button class="btn tiny" @click="showProjectForm = !showProjectForm">
+        {{ showProjectForm ? '收起' : '+ 新建' }}
+      </button>
+    </div>
+    <form v-if="showProjectForm" class="inline-form" @submit.prevent="createProject">
+      <input v-model="newProject.name" placeholder="项目名称" required />
+      <button class="btn tiny primary" :disabled="busy">建</button>
+    </form>
+    <ul class="proj-list">
+      <li v-for="p in projects" :key="p.id"
+          :class="{ active: p.id === currentProjectId }"
+          @click="selectProject(p.id)">
+        <span>{{ p.name }}</span>
+        <span class="pid">#{{ p.id }}</span>
+      </li>
+      <li v-if="!projects.length" class="empty">还没有项目，点右上角新建</li>
+    </ul>
+  </aside>
+
+  <!-- 主区 -->
+  <main>
+    <nav class="tabs">
+      <button :class="{ on: tab === 'cases' }" @click="switchTab('cases')">用例</button>
+      <button :class="{ on: tab === 'run' }" @click="switchTab('run')">执行</button>
+      <button :class="{ on: tab === 'stats' }" @click="switchTab('stats')">统计</button>
+    </nav>
+
+    <div class="panel">
+      <!-- ========== 用例 ========== -->
+      <template v-if="tab === 'cases'">
+        <div v-if="!currentProjectId" class="card">
+          <p class="muted">先在左侧选择一个项目。</p>
+        </div>
+
+        <template v-else>
+          <div class="card">
+            <h3>新建用例 <span class="muted" style="font-weight:400;font-size:12px">· {{ currentProjectName }}</span></h3>
+            <form class="form-row" @submit.prevent="createCase">
+              <div class="field" style="flex:1;min-width:180px">
+                <label>标题</label>
+                <input v-model="newCase.title" placeholder="如：查询用户详情-正常参数" required />
+              </div>
+              <div class="field" style="width:100px">
+                <label>方法</label>
+                <select v-model="newCase.method">
+                  <option>GET</option><option>POST</option><option>PUT</option>
+                  <option>PATCH</option><option>DELETE</option>
+                </select>
+              </div>
+              <div class="field" style="flex:1.4;min-width:180px">
+                <label>路径 / URL</label>
+                <input v-model="newCase.url" placeholder="/login 或 https://..." required />
+              </div>
+              <div class="field" style="width:110px">
+                <label>期望状态码</label>
+                <input type="number" v-model.number="newCase.expected_status" />
+              </div>
+              <div class="field" style="width:100px">
+                <label>优先级</label>
+                <select v-model="newCase.priority">
+                  <option>P0</option><option>P1</option><option>P2</option><option>P3</option>
+                </select>
+              </div>
+              <button class="btn primary" :disabled="busy">添加</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h3>用例列表 <span class="muted" style="font-weight:400;font-size:12px">共 {{ cases.length }} 条</span></h3>
+            <table v-if="cases.length">
+              <thead>
+                <tr>
+                  <th style="width:52px">ID</th>
+                  <th>标题</th>
+                  <th style="width:70px">方法</th>
+                  <th>URL</th>
+                  <th style="width:70px">期望</th>
+                  <th style="width:64px">优先级</th>
+                  <th style="width:150px">最近执行</th>
+                  <th style="width:140px">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="c in cases" :key="c.id">
+                  <td class="muted">{{ c.id }}</td>
+                  <td>{{ c.title }}</td>
+                  <td><span class="badge b-p2">{{ c.method }}</span></td>
+                  <td class="mono">{{ c.url }}</td>
+                  <td>{{ c.expected_status }}</td>
+                  <td><span class="badge" :class="'b-' + c.priority.toLowerCase()">{{ c.priority }}</span></td>
+                  <td>
+                    <template v-if="lastResults[c.id]">
+                      <span class="badge" :class="lastResults[c.id].passed ? 'b-pass' : 'b-fail'">
+                        {{ lastResults[c.id].passed ? '通过' : '失败' }}
+                      </span>
+                      <span class="muted mono" style="margin-left:6px">{{ lastResults[c.id].elapsed_ms }}ms</span>
+                    </template>
+                    <span v-else class="badge b-none">未执行</span>
+                  </td>
+                  <td>
+                    <div class="row-actions">
+                      <button class="btn tiny" :disabled="busy" @click="executeCase(c)">执行</button>
+                      <button class="btn tiny danger" :disabled="busy" @click="removeCase(c)">删</button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="muted">这个项目还没有用例，用上方表单加一条。</p>
+          </div>
+        </template>
+      </template>
+
+      <!-- ========== 执行 ========== -->
+      <template v-if="tab === 'run'">
+        <div v-if="!currentProjectId" class="card">
+          <p class="muted">先在左侧选择一个项目。</p>
+        </div>
+
+        <template v-else>
+          <div class="card" style="display:flex;align-items:center;gap:14px">
+            <div>
+              <h3 style="margin:0 0 4px">批量执行 · {{ currentProjectName }}</h3>
+              <p class="muted" style="margin:0;font-size:12px">
+                将依次执行该项目下 {{ cases.length }} 条用例，环境：
+                {{ currentEnvLabel }}
+              </p>
+            </div>
+            <div class="spacer"></div>
+            <button class="btn primary" :disabled="busy || !cases.length" @click="runProject">
+              {{ busy ? '执行中…' : '运行全部' }}
+            </button>
+          </div>
+
+          <template v-if="runSummary">
+            <div class="stat-grid">
+              <div class="stat"><div class="k">总数</div><div class="v">{{ runSummary.total }}</div></div>
+              <div class="stat"><div class="k">通过</div><div class="v green">{{ runSummary.passed }}</div></div>
+              <div class="stat"><div class="k">失败</div><div class="v red">{{ runSummary.failed }}</div></div>
+              <div class="stat"><div class="k">总耗时</div><div class="v blue">{{ runSummary.duration_ms }}<span style="font-size:13px"> ms</span></div></div>
+            </div>
+
+            <div class="card">
+              <h3>执行明细</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th style="width:60px">用例</th>
+                    <th>标题</th>
+                    <th style="width:70px">结果</th>
+                    <th style="width:80px">状态码</th>
+                    <th style="width:80px">耗时</th>
+                    <th>说明</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="r in runSummary.results" :key="r.case_id">
+                    <td class="muted">{{ r.case_id }}</td>
+                    <td>{{ r.title }}</td>
+                    <td>
+                      <span class="badge" :class="r.passed ? 'b-pass' : 'b-fail'">
+                        {{ r.passed ? '通过' : '失败' }}
+                      </span>
+                    </td>
+                    <td>{{ r.actual_status === null ? '—' : r.actual_status }}</td>
+                    <td>{{ r.elapsed_ms }} ms</td>
+                    <td class="muted" style="font-size:12px">{{ r.reason }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </template>
+      </template>
+
+      <!-- ========== 统计 ========== -->
+      <template v-if="tab === 'stats'">
+        <div v-if="!currentProjectId" class="card">
+          <p class="muted">先在左侧选择一个项目。</p>
+        </div>
+
+        <template v-else-if="stats">
+          <div class="stat-grid">
+            <div class="stat">
+              <div class="k">用例总数</div>
+              <div class="v">{{ stats.total_cases }}</div>
+            </div>
+            <div class="stat">
+              <div class="k">当前通过率</div>
+              <div class="v" :class="stats.pass_rate >= 0.8 ? 'green' : (stats.pass_rate >= 0.5 ? '' : 'red')">
+                {{ (stats.pass_rate * 100).toFixed(1) }}%
+              </div>
+              <div class="rate-bar"><i :style="{ width: (stats.pass_rate * 100) + '%' }"></i></div>
+            </div>
+            <div class="stat">
+              <div class="k">最近通过 / 失败</div>
+              <div class="v"><span class="green">{{ stats.last_pass }}</span> <span class="muted">/</span> <span class="red">{{ stats.last_fail }}</span></div>
+            </div>
+            <div class="stat">
+              <div class="k">从未执行</div>
+              <div class="v">{{ stats.never_run }}</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>优先级分布</h3>
+            <p v-if="!Object.keys(stats.priority_breakdown).length" class="muted">暂无数据</p>
+            <p v-for="(n, p) in stats.priority_breakdown" :key="p" style="margin:6px 0">
+              <span class="badge" :class="'b-' + p.toLowerCase()">{{ p }}</span>
+              <span style="margin-left:8px">{{ n }} 条</span>
+            </p>
+          </div>
+
+          <div class="card">
+            <h3>近期趋势 <span class="muted" style="font-weight:400;font-size:12px">按天汇总</span></h3>
+            <table v-if="stats.trend.length">
+              <thead>
+                <tr><th style="width:140px">日期</th><th style="width:90px">执行次数</th><th style="width:90px">通过</th><th>通过率</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="t in stats.trend" :key="t.date">
+                  <td class="mono">{{ t.date }}</td>
+                  <td>{{ t.total }}</td>
+                  <td class="green">{{ t.passed }}</td>
+                  <td>
+                    <div class="rate-bar" style="max-width:220px"><i :style="{ width: (t.pass_rate * 100) + '%' }"></i></div>
+                    <span class="muted" style="font-size:12px">{{ (t.pass_rate * 100).toFixed(1) }}%</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p v-else class="muted">还没有执行记录。</p>
+          </div>
+        </template>
+      </template>
+    </div>
+  </main>
+
+  <div v-if="toast" class="toast" :class="{ err: toast.err }">{{ toast.text }}</div>
+</div>
+
+<script src="/static/vue.global.prod.js"></script>
+<script>
+const { createApp } = Vue;
+
+createApp({
+  data() {
+    return {
+      projects: [],
+      environments: [],
+      cases: [],
+      currentProjectId: null,
+      currentEnvId: null,
+      tab: 'cases',
+      showProjectForm: false,
+      newProject: { name: '' },
+      newCase: {
+        title: '', method: 'GET', url: '', expected_status: 200,
+        expected_body: '', priority: 'P2'
+      },
+      lastResults: {},
+      runSummary: null,
+      stats: null,
+      busy: false,
+      toast: null,
+      toastTimer: null
+    };
+  },
+
+  computed: {
+    currentProjectName() {
+      const p = this.projects.find(x => x.id === this.currentProjectId);
+      return p ? p.name : '';
+    },
+    currentEnvLabel() {
+      if (this.currentEnvId === null) return '不使用环境';
+      const e = this.environments.find(x => x.id === this.currentEnvId);
+      return e ? e.name + '（' + e.base_url + '）' : '—';
+    }
+  },
+
+  methods: {
+    // ---------- 通用请求 ----------
+    async api(path, options = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options
+      });
+      if (res.status === 204) return null;
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (!res.ok) {
+        let msg = 'HTTP ' + res.status;
+        if (data && data.detail) {
+          msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
+        }
+        throw new Error(msg);
+      }
+      return data;
+    },
+
+    notify(text, isErr = false) {
+      this.toast = { text, err: isErr };
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => { this.toast = null; }, 2600);
+    },
+
+    // ---------- 加载 ----------
+    async loadAll() {
+      this.busy = true;
+      try {
+        this.projects = await this.api('/api/projects');
+        this.environments = await this.api('/api/environments');
+        // 首次进入时自动选中默认环境
+        if (this.currentEnvId === null) {
+          const def = this.environments.find(e => e.is_default);
+          if (def) this.currentEnvId = def.id;
+        }
+        if (!this.currentProjectId && this.projects.length) {
+          await this.selectProject(this.projects[0].id);
+        } else if (this.currentProjectId) {
+          await this.loadCases();
+        }
+      } catch (e) {
+        this.notify('加载失败：' + e.message, true);
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async loadCases() {
+      if (!this.currentProjectId) { this.cases = []; return; }
+      this.cases = await this.api('/api/cases?project_id=' + this.currentProjectId);
+    },
+
+    async selectProject(id) {
+      this.currentProjectId = id;
+      this.runSummary = null;
+      this.stats = null;
+      try { await this.loadCases(); }
+      catch (e) { this.notify('加载用例失败：' + e.message, true); }
+    },
+
+    async switchTab(tab) {
+      this.tab = tab;
+      if (tab === 'run') {
+        // 进入执行页时清掉上一次的汇总，避免误读
+        this.runSummary = null;
+      }
+      if (tab === 'stats') {
+        await this.loadStats();
+      }
+    },
+
+    async loadStats() {
+      if (!this.currentProjectId) return;
+      try {
+        this.stats = await this.api('/api/projects/' + this.currentProjectId + '/stats');
+      } catch (e) {
+        this.notify('统计加载失败：' + e.message, true);
+      }
+    },
+
+    // ---------- 项目 ----------
+    async createProject() {
+      if (!this.newProject.name.trim()) return;
+      this.busy = true;
+      try {
+        const p = await this.api('/api/projects', {
+          method: 'POST',
+          body: JSON.stringify({ name: this.newProject.name.trim(), description: '' })
+        });
+        this.newProject.name = '';
+        this.showProjectForm = false;
+        await this.loadAll();
+        await this.selectProject(p.id);
+        this.notify('项目已创建：' + p.name);
+      } catch (e) {
+        this.notify('创建失败：' + e.message, true);
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    // ---------- 用例 ----------
+    async createCase() {
+      if (!this.newCase.title.trim() || !this.newCase.url.trim()) return;
+      this.busy = true;
+      try {
+        await this.api('/api/cases', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: this.currentProjectId,
+            title: this.newCase.title.trim(),
+            method: this.newCase.method,
+            url: this.newCase.url.trim(),
+            expected_status: this.newCase.expected_status || 200,
+            expected_body: this.newCase.expected_body || '',
+            priority: this.newCase.priority
+          })
+        });
+        this.newCase.title = '';
+        this.newCase.url = '';
+        await this.loadCases();
+        this.notify('用例已添加');
+      } catch (e) {
+        this.notify('添加失败：' + e.message, true);
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async removeCase(c) {
+      if (!confirm('确定删除用例「' + c.title + '」？它的执行历史也会一起删除。')) return;
+      this.busy = true;
+      try {
+        await this.api('/api/cases/' + c.id, { method: 'DELETE' });
+        delete this.lastResults[c.id];
+        await this.loadCases();
+        this.notify('已删除');
+      } catch (e) {
+        this.notify('删除失败：' + e.message, true);
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async executeCase(c) {
+      this.busy = true;
+      try {
+        let url = '/api/cases/' + c.id + '/execute';
+        if (this.currentEnvId !== null) url += '?env_id=' + this.currentEnvId;
+        const r = await this.api(url, { method: 'POST' });
+        this.lastResults[c.id] = r;
+        this.notify(r.passed ? '通过：' + c.title : '失败：' + r.reason, !r.passed);
+        // 执行会影响统计，若正在看统计页就顺手刷新
+        if (this.tab === 'stats') await this.loadStats();
+      } catch (e) {
+        this.notify('执行失败：' + e.message, true);
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    // ---------- 批量 ----------
+    async runProject() {
+      if (!this.currentProjectId) return;
+      this.busy = true;
+      this.runSummary = null;
+      try {
+        let url = '/api/projects/' + this.currentProjectId + '/run';
+        if (this.currentEnvId !== null) url += '?env_id=' + this.currentEnvId;
+        this.runSummary = await this.api(url, { method: 'POST' });
+        // 把明细回填到用例列表的"最近执行"列
+        for (const r of this.runSummary.results) {
+          this.lastResults[r.case_id] = r;
+        }
+        this.notify('执行完成：通过 ' + this.runSummary.passed + ' / ' + this.runSummary.total);
+      } catch (e) {
+        this.notify('批量执行失败：' + e.message, true);
+      } finally {
+        this.busy = false;
+      }
+    }
+  },
+
+  mounted() {
+    this.loadAll();
+  }
+}).mount('#app');
+</script>
+</body>
+</html>
