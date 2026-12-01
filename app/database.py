@@ -17,9 +17,12 @@
     Base     ≈ 户口登记簿   —— 所有"表"都登记在它名下，最后一起建表
 """
 
+# os                ：读环境变量，用来让"数据库地址"可以被外部临时改掉（见下面说明）
 # create_engine     ：创建数据库引擎（连接池）
 # DeclarativeBase   ：SQLAlchemy 2.0 推荐的声明式基类
 # sessionmaker      ：会话工厂，用来批量生产 Session 对象
+import os
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -31,7 +34,16 @@ from sqlalchemy.orm import DeclarativeBase, sessionmaker
 #
 # 想换成 MySQL 时，只需要改这一行 + 装 pymysql，其它代码一个字都不用动：
 #   DATABASE_URL = "mysql+pymysql://root:root123456@127.0.0.1:3306/casehub?charset=utf8mb4"
-DATABASE_URL = "sqlite:///./casehub.db"
+#
+# 【为什么写成 os.environ.get(...) 而不是直接写死】
+# 写死的话，跑自动化测试时测试数据会直接写进上面的 casehub.db，
+# 把你手工造的演示数据冲掉（这叫"测试污染"）。
+# 改成"先看环境变量 CASEHUB_DATABASE_URL，没有就用默认值"之后：
+#   - 平时启动服务：不设环境变量 → 还是老老实实用 casehub.db，行为完全不变
+#   - 跑 pytest    ：tests/conftest.py 会在导入本文件前先设好环境变量，
+#                    指到一个临时目录里的 test.db，跑完删掉，生产库一根毛都不动
+# 这是真实项目里最常用的隔离手法（配置外置），比改代码安全得多。
+DATABASE_URL = os.environ.get("CASEHUB_DATABASE_URL", "sqlite:///./casehub.db")
 
 # ========== 2. 创建引擎 ==========
 # create_engine 是"惰性"的：此刻并不会真的连库，
