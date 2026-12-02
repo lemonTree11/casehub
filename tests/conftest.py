@@ -46,7 +46,7 @@ os.environ["CASEHUB_DATABASE_URL"] = "sqlite:///" + _TEST_DB.as_posix()
 # noqa: E402 是告诉代码检查工具"我知道 import 不在文件开头，别报警"
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.database import Base, engine  # noqa: E402
+from app.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
 
 
@@ -106,6 +106,39 @@ def client():
     """
     with TestClient(app) as c:
         yield c
+
+
+# ============================================================
+# fixture 3：直接操作数据库（造数据 / 查表用）
+# ============================================================
+@pytest.fixture
+def db():
+    """
+    给测试一个真实的数据库会话，用它可以绕过接口直接读写表。
+
+    【什么时候需要它】
+        打比方：要测"删用例会不会连带删执行记录"，
+        前提是库里得先有一条执行记录。
+        但造这条记录的正常方式是调执行接口 —— 那会真的发网络请求，慢且不稳。
+
+        这时候直接往表里写一条最省事：
+            db.add(Execution(case_id=..., passed=False))
+            db.commit()
+
+    【它和 client 的区别】
+        client 走接口，等于"用户视角"，用来验证被测试的行为；
+        db 走数据库，等于"上帝视角"，用来准备前提、检查副作用。
+        两者共用同一个测试库（同一个 engine），所以互相看得到对方写的数据。
+
+    【注意】
+        不要在测试里用 db 去"验证"接口的行为 ——
+        那等于绕过接口自己证明自己。db 只用来准备数据和做最后的事实核查。
+    """
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
 
 
 # ============================================================
