@@ -1,5 +1,7 @@
 # CaseHub · 自动化用例管理平台
 
+[![Tests](https://github.com/lemonTree11/casehub/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/lemonTree11/casehub/actions/workflows/test.yml)
+
 一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
 
 当前进度：**后端功能完整 + 前端页面可用 + 142 条自动化测试全绿**，21 个接口 100% 覆盖。
@@ -151,7 +153,24 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 **PyCharm 里跑**：`Settings → Tools → Python Integrated Tools → Testing → Default test runner` 改成 **pytest**，然后右键 `tests` 目录 → `Run 'pytest in tests'`。不改成 pytest 的话，PyCharm 会用 unittest 方式去跑，出现"找不到测试"的情况。
 
-### 142 条分别守什么
+### CI：每次 push 自动跑
+
+`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 142 条测试。
+
+看结果去仓库的 **Actions** 标签页，或直接点 README 顶部那个 badge。绿色说明全过，红色点进去能看到具体哪条挂了、挂在哪一行。失败时还能下载 `pytest-report` 这个 artifact（JUnit XML 格式）。
+
+首次推送后如果 Actions 没运行，去 **Settings → Actions → General** 确认允许执行。私有仓库每月免费 2000 分钟，这个项目一次约 1 分钟，够用。
+
+**为什么只跑 Linux**：本机是 Windows，日常开发本来就一直在 Windows 上验证；CI 补的是"换到 Linux 还能不能跑"这块盲区。想同时跑 Windows，只改工作流里两处：
+
+```yaml
+strategy:
+  matrix:
+    os: [ubuntu-latest, windows-latest]
+runs-on: ${{ matrix.os }}
+```
+
+建议先让 Linux 单跑绿了再加 —— 一次只引入一个变量，红了才好定位是代码问题还是系统差异。
 
 | 文件 | 条数 | 重点守的东西 |
 |---|---|---|
@@ -274,15 +293,15 @@ db.add(record); db.commit()
 已完成：
 
 - ✅ **pytest 自动化测试**：142 条，独立测试库 + 依赖覆盖，21 个接口全覆盖
+- ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
 
 待做（按建议顺序）：
 
-1. **GitHub Actions**：现有 142 条测试挂到 CI，每次 push 自动跑。测试写好了不挂 CI，等于每次都得自己记得跑 —— 这一步成本最低、收益最直接
-2. 列表分页与搜索（撑住几百条用例，现在一次全查出来）
-3. 登录鉴权（JWT + 密码哈希），现在局域网内任何人都能增删项目
-4. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）
-5. 执行改异步（后台任务 + 轮询进度），现在批量跑 100 条会让页面等很久
-6. 日志、`.env` 配置、Docker 打包
+1. 列表分页与搜索（撑住几百条用例，现在一次全查出来）
+2. 登录鉴权（JWT + 密码哈希），现在局域网内任何人都能增删项目
+3. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）
+4. 执行改异步（后台任务 + 轮询进度），现在批量跑 100 条会让页面等很久
+5. 日志、`.env` 配置、Docker 打包
 
 ## 为什么这样分层
 
