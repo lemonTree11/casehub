@@ -2,7 +2,7 @@
 
 一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
 
-当前进度：**后端功能完整 + 前端页面可用**（7 个功能模块已落地并推送）。
+当前进度：**后端功能完整 + 前端页面可用 + 142 条自动化测试全绿**，21 个接口 100% 覆盖。
 
 ---
 
@@ -12,8 +12,8 @@
 |---|---|
 | Python | 3.13.17（`D:\Python313`） |
 | 虚拟环境 | `D:\projects\casehub\.venv` |
-| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 |
-| 数据库 | SQLite，文件 `D:\projects\casehub\casehub.db` |
+| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 |
+| 数据库 | SQLite，文件 `D:\projects\casehub\casehub.db`（测试跑在临时库上，不碰它） |
 | 前端 | Vue 3.5.13 全局构建版，本地存放，无 Node、无构建步骤 |
 
 ## 启动
@@ -49,6 +49,18 @@ casehub/
 │       ├── projects.py      项目接口 + 批量执行 + 统计
 │       ├── cases.py         用例接口 + 单条执行 + 执行历史
 │       └── environments.py  环境接口（域名 + 公共请求头）
+├── tests/
+│   ├── conftest.py          测试地基：库隔离、client、db 三个 fixture
+│   ├── test_health.py       服务探活 + 页面可达 + 库隔离自检
+│   ├── test_projects.py     项目接口 14 条
+│   ├── test_cases.py        用例接口 17 条
+│   ├── test_environments.py 环境接口 19 条
+│   ├── test_execute.py      单条执行接口 14 条
+│   ├── test_batch_run.py    批量执行接口 13 条
+│   ├── test_stats.py        统计接口 14 条
+│   ├── test_runner_helpers.py  执行引擎的纯函数 19 条
+│   └── test_runner.py          执行引擎主流程 28 条
+├── pytest.ini
 ├── requirements.txt
 ├── README.md
 └── casehub.db               SQLite 数据文件（首次启动自动生成）
@@ -110,6 +122,144 @@ casehub/
 **通过率的口径要分清**
 "当前通过率"按**每条用例最近一次**执行算（当前健康度）；"按天趋势"按**当天所有记录**算（历史活跃度）。两者可能不一致，那是正常的。
 
+## 自动化测试
+
+21 个接口 + 执行引擎全部有覆盖，共 **142 条**，全量跑完约 30 秒。
+
+### 怎么跑
+
+```powershell
+cd D:\projects\casehub
+
+# 全量（推荐，pytest.ini 已配好路径，不需要额外参数）
+D:\projects\casehub\.venv\Scripts\python.exe -m pytest
+
+# 只跑某个文件
+... -m pytest tests/test_stats.py
+
+# 只跑某一条
+... -m pytest tests/test_stats.py::test_stats_counts_only_latest_execution
+
+# 失败后只重跑上次挂的
+... -m pytest --last-failed
+
+# 看每条的耗时（找慢测试）
+... -m pytest --durations=10
+```
+
+> **注意**：一定用 `.venv\Scripts\python.exe`。PATH 里的 `python` 是全局解释器，没装 pytest 和 httpx。
+
+**PyCharm 里跑**：`Settings → Tools → Python Integrated Tools → Testing → Default test runner` 改成 **pytest**，然后右键 `tests` 目录 → `Run 'pytest in tests'`。不改成 pytest 的话，PyCharm 会用 unittest 方式去跑，出现"找不到测试"的情况。
+
+### 142 条分别守什么
+
+| 文件 | 条数 | 重点守的东西 |
+|---|---|---|
+| `test_health.py` | 4 | 服务活着、页面能打开、**测试库确实是隔离的** |
+| `test_projects.py` | 14 | PATCH 只改传了的字段、删项目连带删用例、重名 409 |
+| `test_cases.py` | 17 | 三条件叠加筛选、PATCH 不能把用例挪到别的项目、headers 允许任何字符串 |
+| `test_environments.py` | 19 | **全局只有一个默认环境**、删环境后历史记录仍可读 |
+| `test_execute.py` | 14 | 单条执行的环境传递、失败也落库、执行历史只返回自己的 |
+| `test_batch_run.py` | 13 | 空项目不报错、执行记录一次性落库、**跨项目隔离** |
+| `test_stats.py` | 14 | 通过率只认最近一次、"最近一次"按 id 判、趋势限 7 天 |
+| `test_runner_helpers.py` | 19 | 三个纯函数 `_parse_headers` / `_parse_body` / `_build_url` 的全部分支 |
+| `test_runner.py` | 28 | 执行引擎主流程（打桩成假 HTTP 客户端）、超时与异常兜底 |
+
+**挑选标准**：优先测"手工点页面测不出来"的那类。比如 PATCH 只改传了的字段 —— 前端总是把全部字段一起提交，在页面上永远点不出这个 bug；但换成第三方调用方只传 `name`，就会暴露。这类测试才是真正有价值的，不是把接口点一遍换个说法。
+
+### 三层隔离：测试永远碰不到你的真实数据
+
+这是整套测试最重要的部分。设计上串了三道防线：
+
+**第一道：把库地址指到临时目录**
+`conftest.py` 在**所有 import 之前**设 `CASEHUB_DATABASE_URL`，指向系统临时目录下的 `casehub_test_xxxx/test.db`。
+必须放在 import 前面 —— `database.py` 在**被导入的那一刻**就生成 engine 了，导入之后再改环境变量已经晚了。
+
+**第二道：安全阀**
+import 完成后立刻检查 `engine.url`，一旦发现不包含 `casehub_test_` 就抛 `RuntimeError` 直接中止。
+这是防呆：万一环境变量名拼错、隔离失效，第 2 个测试就会在你真实的 `casehub.db` 上增删数据。宁可让测试跑不起来，也不能默默污染数据。
+
+**第三道：每个测试重建表**
+`clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`。
+这样第 2 条测试永远看不到第 1 条留下的数据，不用去猜"上一条到底插了几条"。
+SQLite 删除重建空表是毫秒级，142 条约 30 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
+
+跑完测试后可以顺手核对一下生产库有没有被动过：
+
+```powershell
+.venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('casehub.db'); print([(t, c.execute('select count(*) from '+t).fetchone()[0]) for t in ('projects','cases','executions','environments')])"
+```
+
+正常应该稳定输出 `2 / 8 / 34 / 2`，跑一百遍测试也不会变。
+
+### 三个 fixture 的分工
+
+| fixture | 相当于 | 用来干什么 |
+|---|---|---|
+| `client` | 假浏览器 | **验证**接口行为，走的是真实路由 + 真实依赖注入，只是跳过了网络层 |
+| `db` | 上帝视角 | **准备**前提数据、**核查**副作用，不参与验证接口结果 |
+| `clean_db` | 保洁 | 每条测试前清空，`autouse` 不用声明 |
+
+`client` 用的是 Starlette 的 `TestClient`，不会真开端口，是把请求直接递进 app —— 所以不需要先启动 uvicorn，也不会有端口占用问题。
+
+`db` 有个使用纪律：不能拿它去"验证"接口的结果。那等于绕过被测对象自己证明自己。它只负责造数据（比如想测"删用例会不会连带删执行记录"，得先有执行记录）和最后的事实核查（`db.query(Execution).count() == 3`）。
+
+### 两个核心手法
+
+**手法一：外部依赖打桩**
+
+执行引擎会真的发 HTTP 请求。测试里如果真发，会慢、会依赖网络、还会打到别人的服务上。所以替换掉：
+
+```python
+# test_runner.py：替换 httpx.Client
+monkeypatch.setattr(runner.httpx, "Client", FakeClient)
+
+# test_execute.py / test_batch_run.py：替换路由里导入的执行函数
+monkeypatch.setattr("app.routers.cases.run_case", fake_run)
+monkeypatch.setattr("app.routers.projects.run_case", fake_run)
+```
+
+**这里有个必须理解的知识点：改哪个名字。**
+`cases.py` 里写的是 `from ..runner import execute_case as run_case`。这行执行完，`run_case` 这个名字就已经绑定在 `cases` 模块的命名空间里了。之后再改 `app.runner.execute_case`，对 `cases` 毫无影响 —— 它手里握着的是旧引用。**必须改它自己命名空间里的那个名字。**
+
+同理，`test_runner.py` 只替换 `runner.httpx.Client`，不替换整个 `httpx` 模块。因为异常兜底还要用真的 `httpx.TimeoutException` / `HTTPError`，整个换掉就没法测超时分支了。
+
+`FakeClient` 用类属性 `response` / `error` / `captured` 控制行为，因为 `execute_case` 内部是 `with httpx.Client(...) as client` 现 new 的实例，测试拿不到这个对象，只能通过类属性下指令。
+
+**手法二：直接写库造历史**
+
+统计接口要测"按天聚合"，但执行记录的 `executed_at` 默认是"插入时的当前时间"。所有记录都是"现在"，趋势图永远只有一个点。
+
+解决办法是造记录时显式传时间，它会覆盖 `models.py` 里 `server_default=func.now()`：
+
+```python
+record = Execution(case_id=cid, passed=False)
+record.executed_at = datetime(2026, 12, 1, 9, 0, 0)   # 覆盖默认值
+db.add(record); db.commit()
+```
+
+有了这个，就能造出"8 天数据"验证趋势只取最近 7 天，也能造出"一条用例先挂 3 次再成功 1 次"验证通过率口径。
+
+### 写测试时踩的坑
+
+- **测试库删不掉**：第一版只写 `shutil.rmtree(..., ignore_errors=True)`，每次跑完都残留一个 `test.db`。原因是 SQLAlchemy 连接池没释放，Windows 锁住了 .db 文件（Linux 允许删正被打开的文件，所以这坑只在 Windows 出现）。修法是先 `engine.dispose()` 再带 0.2 秒间隔重试 5 次
+- **两次建同名项目撞 409**：`test_execute.py` 里同一测试内两次调 `_create_project`，名字一样，第二次返回 409 拿不到 id，报 `KeyError: 'id'`。修法是模块级 `itertools.count` 计数器，名字带上序号
+- **断言写错而不是代码写错**：`test_timeout_returns_result_not_raises` 一开始断言 `error == "ReadTimeout"`，实际 `runner.py` 里统一记成 `"TimeoutException"`（对用户来说四种超时都只有"接口太慢"一句话有用）。改的是测试，并把这个设计决定写进了注释
+- **用内存库 `:memory:` 行不通**：SQLite 的内存库是"每个连接一个独立空库"，`create_all` 建的表在另一个连接里看不到。只能用临时文件
+
+### 加新接口时怎么配测试
+
+照着这个清单走，不用重新想：
+
+1. 在对应的 `test_xxx.py` 里加函数，名字 `test_动作_条件`
+2. 需要的 fixture 写进参数：`def test_xxx(client, db):`
+3. **至少四条**：正常路径、不存在（404）、参数非法（422）、副作用（查库确认真的改了）
+4. 有副作用的接口，用 `db` 查一遍真实结果，别只看状态码
+5. 涉及"只能有一个"这类全局约束的，造两条数据交叉验证
+6. 改了 `models.py` 的字段后，跑一遍全量 —— `clean_db` 会重建表，字段漏改会立刻暴露
+
+> 状态码 200 只说明"请求处理完了"，不说明"事情做对了"。批量执行那条 `test_run_uses_default_environment` 里最关键的断言不是状态码，而是 `fake_run[0]["base_url"]` —— 如果忘了把环境地址传下去，接口照样返回漂亮的 200，但环境功能其实已经废了。
+
 ## 踩过的坑（都在代码注释里写明了）
 
 - `create_all` 只建不存在的表，**不会给已有表加列**。给 `executions` 加 `env_id/env_name` 时是用 SQLite `ALTER TABLE` 手工迁移的
@@ -121,12 +271,18 @@ casehub/
 
 ## 下一阶段计划
 
-1. **pytest 自动化测试**：给现有接口和执行引擎补测试，独立测试库 + 依赖覆盖
-2. 列表分页与搜索（撑住几百条用例）
-3. 登录鉴权（JWT + 密码哈希）
-4. SQLite → MySQL，引入 Alembic 迁移
-5. 执行改异步（后台任务 + 轮询进度）
-6. 日志、`.env` 配置、Docker、GitHub Actions
+已完成：
+
+- ✅ **pytest 自动化测试**：142 条，独立测试库 + 依赖覆盖，21 个接口全覆盖
+
+待做（按建议顺序）：
+
+1. **GitHub Actions**：现有 142 条测试挂到 CI，每次 push 自动跑。测试写好了不挂 CI，等于每次都得自己记得跑 —— 这一步成本最低、收益最直接
+2. 列表分页与搜索（撑住几百条用例，现在一次全查出来）
+3. 登录鉴权（JWT + 密码哈希），现在局域网内任何人都能增删项目
+4. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）
+5. 执行改异步（后台任务 + 轮询进度），现在批量跑 100 条会让页面等很久
+6. 日志、`.env` 配置、Docker 打包
 
 ## 为什么这样分层
 
