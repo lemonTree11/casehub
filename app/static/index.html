@@ -160,6 +160,41 @@
   /* 禁用态统一处理：变灰 + 光标变成"禁止"，让用户知道现在点不动 */
   .btn:disabled { opacity: .5; cursor: not-allowed; }
 
+  /* ---------- 用例列表标题行（标题 + 搜索 + 优先级筛选） ---------- */
+  /* 用 flex 排在一条线上：标题贴左，搜索框贴右（靠 .spacer 撑开）。
+     flex-wrap 是为了窗口变窄时搜索框能换到下一行，
+     否则它会把"共 25 条"挤成两行，标题看着很别扭。 */
+  .list-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .list-head h3 { margin: 0; }
+
+  /* 搜索框。宽度写死 190px 而不是让它自适应 ——
+     和顶栏环境下拉同一个理由：宽度跟着内容变的话，
+     每敲一个字表格就左右跳一下，很难用。 */
+  .search-input {
+    font: inherit;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--text);
+    width: 190px;
+  }
+  .search-input:focus {
+    outline: none;                    /* 去掉浏览器默认的蓝框，换成下面这条 */
+    border-color: var(--blue);        /* 聚焦时边框变蓝，提示"正在这里输入" */
+  }
+
+  /* 优先级筛选下拉。同样写死宽度 ——
+     全局 select 只给了基础样式、故意没给宽度（见上面 129 行的注释），
+     所以这里每个下拉都要自己决定多宽。 */
+  .filter-priority { width: 118px; }
+
   /* ---------- 分页条 ---------- */
   /* 放在表格下方，一条细横线跟表格隔开。
      用 flex 让"共 N 条"贴左、按钮贴右，中间的 .spacer 吃剩余空间。 */
@@ -617,7 +652,32 @@
 
           <!-- ---------- 用例列表 ---------- -->
           <div class="card">
-            <h3>用例列表 <span class="muted" style="font-weight:400;font-size:12px">共 {{ casesTotal }} 条</span></h3>
+            <div class="list-head">
+              <h3>用例列表 <span class="muted" style="font-weight:400;font-size:12px">共 {{ casesTotal }} 条{{ hasCasesFilter ? '（已筛选）' : '' }}</span></h3>
+              <div class="spacer"></div>
+
+              <!-- 搜索框：按标题模糊匹配。
+                   两个交互细节：
+                     @input="onSearchInput"  —— 输入时防抖 300ms 后再查，不用点按钮
+                     @keyup.enter="loadCases(1)" —— 按回车立刻查，赶时间的人不用等防抖 -->
+              <input
+                class="search-input"
+                v-model="casesKeyword"
+                @input="onSearchInput"
+                @keyup.enter="loadCases(1)"
+                placeholder="搜索标题，回车立即查"
+              />
+
+              <!-- 优先级筛选：选中即查，不用再点确认。
+                   空字符串表示"不筛选"，对应后端的"不传 priority 参数"。 -->
+              <select class="filter-priority" v-model="casesPriority" @change="loadCases(1)">
+                <option value="">全部优先级</option>
+                <option value="P0">P0 冒烟</option>
+                <option value="P1">P1 核心</option>
+                <option value="P2">P2 一般</option>
+                <option value="P3">P3 边缘</option>
+              </select>
+            </div>
 
             <table v-if="cases.length">
               <thead>
@@ -683,8 +743,13 @@
               </tbody>
             </table>
 
-            <!-- v-else 是 table v-if 的另一半：没有用例时显示这行文字 -->
-            <p v-else class="muted">这个项目还没有用例，用上方表单加一条。</p>
+            <!-- v-else 是 table v-if 的另一半。
+                 这里要分两种情况，因为"空"的原因不同：
+                   有筛选条件但没结果 → 提示换个条件（否则用户会以为用例丢了）
+                   压根没加过用例     → 提示用上方表单添加
+                 用同一句话会误导人。 -->
+            <p v-else class="muted">
+              {{ hasCasesFilter ? '没有匹配的用例，换个关键词或优先级试试。' : '这个项目还没有用例，用上方表单加一条。' }}</p>
 
             <!-- ---------- 分页条 ----------
                  只在"总页数大于 1"时出现：
@@ -954,6 +1019,13 @@ createApp({
       casesPage: 1,        // 当前第几页，从 1 开始
       casesPages: 0,       // 总页数，由后端算好返回
       casesPageSize: 20,   // 每页多少条。想改成 10 或 50，只改这一个数字
+
+      // ---- 筛选条件 ----
+      // 这两个值会被 loadCases() 读走拼进 URL，
+      // 所以"翻页时保留筛选条件"是自动的 —— 翻页只改 page，不改这两个。
+      casesKeyword: '',    // 标题关键词，空字符串表示不筛
+      casesPriority: '',   // 优先级，空字符串表示不筛
+      searchTimer: null,   // 搜索防抖的定时器句柄，下次输入前要取消上一次
       currentProjectId: null,  // 当前项目 id。null 表示还没选
       currentEnvId: null,      // 当前环境 id。null 表示"不使用环境"
 
@@ -1016,6 +1088,13 @@ createApp({
         return m + ' 请求一般不发送请求体，留空即可';
       }
       return '{"username": "admin", "password": "123456"}';
+    },
+
+    // 当前是否带着筛选条件。
+    // 用途有两个：① 标题后面显示"（已筛选）" ② 空列表时决定提示哪句话。
+    // 注意 !! 把字符串转成布尔：空字符串是 falsy，有内容就是 true。
+    hasCasesFilter() {
+      return !!(this.casesKeyword.trim() || this.casesPriority);
     }
   },
 
@@ -1131,15 +1210,53 @@ createApp({
         this.casesPage = 1;
         return;
       }
-      const data = await this.api(
+
+      let url =
         '/api/cases?project_id=' + this.currentProjectId +
         '&page=' + page +
-        '&page_size=' + this.casesPageSize
-      );
+        '&page_size=' + this.casesPageSize;
+
+      // 筛选条件从这里现读，而不是当参数传进来。
+      // 【这是"翻页还能保留筛选"的关键】
+      //   如果写成 loadCases(page, keyword)，那 gotoPage() 调它时
+      //   就必须记得把 keyword 一起传下去 —— 忘一次就变成
+      //   "翻到第 2 页，搜索条件没了，列表突然变成全部用例"。
+      //   从 data 读则不存在这个遗忘点：条件只有一份，翻页只改 page。
+      const kw = this.casesKeyword.trim();
+      if (kw) {
+        // encodeURIComponent 一定要加：中文关键词直接拼进 URL 会被浏览器
+        // 按不同编码发送，后端可能收到乱码。编码后才是安全的。
+        url += '&keyword=' + encodeURIComponent(kw);
+      }
+      if (this.casesPriority) {
+        url += '&priority=' + this.casesPriority;
+      }
+
+      const data = await this.api(url);
       this.cases = data.items;
       this.casesTotal = data.total;
       this.casesPages = data.pages;
       this.casesPage = data.page;
+    },
+
+    /* 搜索框输入时的防抖。
+       ----------------------------------------------------------------
+       【为什么要防抖】
+         不加的话，输入"登录接口"四个字会发四次请求，
+         而且四次响应回来的先后顺序不保证 —— 可能出现
+         "用了'登录'的结果覆盖掉'登录接口'的结果"，列表和输入框对不上。
+
+       300ms 是经验值：打字间隔通常小于 300ms，所以连续敲字期间不查；
+       停下来 300ms 后才发一次请求。
+
+       【为什么还要 clearTimeout】
+         每次输入都先把上一个定时器取消。不取消的话，
+         上面的"请求乱序"问题会换个形式出现 —— 定时器还是会按时触发四次。 */
+    onSearchInput() {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = setTimeout(() => {
+        this.loadCases(1).catch(e => this.notify('搜索失败：' + e.message, true));
+      }, 300);
     },
 
     /* 跳到指定页。页码越界时直接忽略，不发明请求 ——
@@ -1159,6 +1276,14 @@ createApp({
       this.currentProjectId = id;
       this.runSummary = null;
       this.stats = null;
+      // 切项目要清空筛选条件，否则会出现"新项目的列表是空的"：
+      //   在项目A 里搜了"登录"，切到项目B 时条件还留着，
+      //   项目B 恰好没有带"登录"的用例 → 显示空列表，看着像项目B 没数据。
+      this.casesKeyword = '';
+      this.casesPriority = '';
+      // 还要取消可能正在等待触发的搜索定时器，
+      // 否则切完项目 300ms 后，旧关键词的那次请求会打回来把列表覆盖掉。
+      clearTimeout(this.searchTimer);
       // 切项目必须回到第 1 页。
       // 否则从"有 3 页的项目"切到"只有 1 页的项目"时，
       // 如果沿用第 3 页，会拿到空列表，看起来像新项目没有用例。

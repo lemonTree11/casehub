@@ -216,6 +216,34 @@ def test_total_respects_multiple_filters(client):
     assert len(data["items"]) == 3
 
 
+def test_total_respects_keyword(client):
+    """
+    关键词筛选时 total 同样要收缩 —— 前端搜索框直接依赖这个行为。
+
+    【为什么这条要单独写】
+        前端"共 N 条"显示的是接口返回的 total。
+        如果 count 漏了 keyword 条件，搜索"登录"时列表只有 3 条，
+        标题却显示"共 13 条"，用户会以为还有 10 条没显示出来。
+
+        这里也顺带验证了中文参数能正常传：
+        keyword=登录 是 URL 里的原始中文，TestClient 会正确编码，
+        后端 ilike 匹配中文标题没问题。如果哪天有人把参数改成
+        latin-1 解码之类的写法，这条会立刻红。
+    """
+    pid = _make_cases(client, 10)      # 标题是"用例00"~"用例09"，不含"登录"
+    for i in range(3):
+        client.post(
+            "/api/cases",
+            json={"project_id": pid, "title": f"用户登录接口{i}", "url": "/login"},
+        )
+
+    data = client.get(f"/api/cases?project_id={pid}&keyword=登录").json()
+
+    assert data["total"] == 3, "total 没跟着关键词收缩"
+    assert len(data["items"]) == 3
+    assert all("登录" in c["title"] for c in data["items"])
+
+
 # ============================================================
 # 四、总页数
 # ============================================================
