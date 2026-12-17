@@ -160,6 +160,28 @@
   /* 禁用态统一处理：变灰 + 光标变成"禁止"，让用户知道现在点不动 */
   .btn:disabled { opacity: .5; cursor: not-allowed; }
 
+  /* ---------- 分页条 ---------- */
+  /* 放在表格下方，一条细横线跟表格隔开。
+     用 flex 让"共 N 条"贴左、按钮贴右，中间的 .spacer 吃剩余空间。 */
+  .pager {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  /* 页码文字。
+     font-variant-numeric: tabular-nums 让数字等宽 ——
+     从"第 1 / 3 页"变到"第 12 / 13 页"时文字不会左右抽动。
+     min-width 固定住宽度，避免位数变化把右边的按钮挤得跳动。 */
+  .pager-info {
+    font-size: 12px;
+    color: var(--muted);
+    min-width: 80px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
   /* ---------- 侧栏 ---------- */
   aside {
     background: #fff;
@@ -595,7 +617,7 @@
 
           <!-- ---------- 用例列表 ---------- -->
           <div class="card">
-            <h3>用例列表 <span class="muted" style="font-weight:400;font-size:12px">共 {{ cases.length }} 条</span></h3>
+            <h3>用例列表 <span class="muted" style="font-weight:400;font-size:12px">共 {{ casesTotal }} 条</span></h3>
 
             <table v-if="cases.length">
               <thead>
@@ -663,6 +685,30 @@
 
             <!-- v-else 是 table v-if 的另一半：没有用例时显示这行文字 -->
             <p v-else class="muted">这个项目还没有用例，用上方表单加一条。</p>
+
+            <!-- ---------- 分页条 ----------
+                 只在"总页数大于 1"时出现：
+                   1 页时显示"第 1/1 页"和两个灰按钮，纯属占地方，
+                   没有数据时（pages=0）更是毫无意义。
+                 所以条件是 casesPages > 1，不是 >= 1。 -->
+            <div class="pager" v-if="casesPages > 1">
+              <span class="muted" style="font-size:12px">
+                共 {{ casesTotal }} 条，每页 {{ casesPageSize }} 条
+              </span>
+              <div class="spacer"></div>
+
+              <!-- 上一页：第 1 页时禁用。
+                   busy 时也禁用，避免连点导致几次请求回来顺序错乱。 -->
+              <button class="btn tiny" :disabled="busy || casesPage <= 1" @click="gotoPage(casesPage - 1)">
+                ‹ 上一页
+              </button>
+
+              <span class="pager-info">第 {{ casesPage }} / {{ casesPages }} 页</span>
+
+              <button class="btn tiny" :disabled="busy || casesPage >= casesPages" @click="gotoPage(casesPage + 1)">
+                下一页 ›
+              </button>
+            </div>
           </div>
 
         </template>
@@ -683,18 +729,21 @@
               <h3 style="margin:0 0 4px">批量执行 · {{ currentProjectName }}</h3>
               <!-- currentEnvLabel 是 computed，会把当前环境拼成"名字（地址）"，方便确认打哪里 -->
               <p class="muted" style="margin:0;font-size:12px">
-                将依次执行该项目下 {{ cases.length }} 条用例，环境：
+                将依次执行该项目下 {{ casesTotal }} 条用例，环境：
                 {{ currentEnvLabel }}
               </p>
             </div>
             <div class="spacer"></div>
             <!--
-              :disabled="busy || !cases.length"：两个条件任一成立就禁用。
-                busy        —— 正在执行中，别重复点
-                !cases.length —— 一条用例都没有，没什么可跑的
+              :disabled="busy || !casesTotal"：两个条件任一成立就禁用。
+                busy         —— 正在执行中，别重复点
+                !casesTotal  —— 一条用例都没有，没什么可跑的。
+                               这里用 casesTotal 而不是 cases.length，
+                               因为 cases 只是"当前这一页"：
+                               翻到第 2 页时空项目不会出现，但逻辑上应该看总数。
               {{ busy ? '执行中…' : '运行全部' }}：按钮文字也跟着状态变，给出正在执行的反馈。
             -->
-            <button class="btn primary" :disabled="busy || !cases.length" @click="runProject">
+            <button class="btn primary" :disabled="busy || !casesTotal" @click="runProject">
               {{ busy ? '执行中…' : '运行全部' }}
             </button>
           </div>
@@ -900,7 +949,11 @@ createApp({
       environments: [],    // 所有执行环境（顶栏下拉用）
 
       // ---- 当前选中项 ----
-      cases: [],           // 当前项目下的用例。切项目时会重新拉
+      cases: [],           // 当前项目下**当前页**的用例。切项目/翻页时重新拉
+      casesTotal: 0,       // 当前项目下用例总条数（不是这一页的条数！）
+      casesPage: 1,        // 当前第几页，从 1 开始
+      casesPages: 0,       // 总页数，由后端算好返回
+      casesPageSize: 20,   // 每页多少条。想改成 10 或 50，只改这一个数字
       currentProjectId: null,  // 当前项目 id。null 表示还没选
       currentEnvId: null,      // 当前环境 id。null 表示"不使用环境"
 
@@ -1029,8 +1082,13 @@ createApp({
     async loadAll() {
       this.busy = true;
       try {
-        this.projects = await this.api('/api/projects');
-        this.environments = await this.api('/api/environments');
+        // 【注意 .items】
+        //   列表接口现在是分页结构：{ items, total, page, page_size, pages }。
+        //   数据在 items 里，外面那层是分页信息。
+        //   项目和环境数量少，前端不做翻页，只取第一页的 items ——
+        //   但结构必须按分页的取，否则拿到的是个对象，.find() / .length 全都会坏。
+        this.projects = (await this.api('/api/projects')).items;
+        this.environments = (await this.api('/api/environments')).items;
 
         // 只在"第一次进来"时自动选默认环境，之后尊重用户当前的选择
         if (this.currentEnvId === null) {
@@ -1042,7 +1100,7 @@ createApp({
           await this.selectProject(this.projects[0].id);
         } else if (this.currentProjectId) {
           // 已经有选中的项目（比如点刷新时），重新拉一次用例
-          await this.loadCases();
+          await this.loadCases(this.casesPage);
         }
       } catch (e) {
         this.notify('加载失败：' + e.message, true);
@@ -1052,11 +1110,47 @@ createApp({
       }
     },
 
-    /* 只拉当前项目的用例。列表接口支持 project_id 查询参数，
-       这里直接拼在 URL 上（GET 请求的参数放在 ? 后面） */
-    async loadCases() {
-      if (!this.currentProjectId) { this.cases = []; return; }
-      this.cases = await this.api('/api/cases?project_id=' + this.currentProjectId);
+    /* 只拉当前项目的用例（指定页）。
+       ----------------------------------------------------------------
+       page 参数默认 1，调用方可以指定要第几页。
+
+       三个数据要分开存，别混：
+         cases       这一页的 20 条（表格渲染用这个）
+         casesTotal  总共 34 条（"共 N 条"和"批量执行 N 条"用这个）
+         casesPages  总共 2 页（分页条用这个）
+
+       【最容易犯的错】
+         把 "共 N 条" 写成 cases.length —— 那是当前页条数，
+         有 34 条数据时会显示"共 20 条"，用户以为数据丢了。
+       ---------------------------------------------------------------- */
+    async loadCases(page = 1) {
+      if (!this.currentProjectId) {
+        this.cases = [];
+        this.casesTotal = 0;
+        this.casesPages = 0;
+        this.casesPage = 1;
+        return;
+      }
+      const data = await this.api(
+        '/api/cases?project_id=' + this.currentProjectId +
+        '&page=' + page +
+        '&page_size=' + this.casesPageSize
+      );
+      this.cases = data.items;
+      this.casesTotal = data.total;
+      this.casesPages = data.pages;
+      this.casesPage = data.page;
+    },
+
+    /* 跳到指定页。页码越界时直接忽略，不发明请求 ——
+       上一页/下一页按钮本身已经按边界禁用了，这里是第二道保险。 */
+    async gotoPage(page) {
+      if (page < 1 || (this.casesPages && page > this.casesPages) || page === this.casesPage) return;
+      try {
+        await this.loadCases(page);
+      } catch (e) {
+        this.notify('翻页失败：' + e.message, true);
+      }
     },
 
     /* 切换项目。除了换用例，还要清掉执行汇总和统计 ——
@@ -1065,7 +1159,11 @@ createApp({
       this.currentProjectId = id;
       this.runSummary = null;
       this.stats = null;
-      try { await this.loadCases(); }
+      // 切项目必须回到第 1 页。
+      // 否则从"有 3 页的项目"切到"只有 1 页的项目"时，
+      // 如果沿用第 3 页，会拿到空列表，看起来像新项目没有用例。
+      this.casesPage = 1;
+      try { await this.loadCases(1); }
       catch (e) { this.notify('加载用例失败：' + e.message, true); }
     },
 
@@ -1177,7 +1275,10 @@ createApp({
         this.newCase.headers = '';
         this.newCase.body = '';
 
-        await this.loadCases();
+        // 新用例排在列表最前面（后端按 id 倒序），
+        // 所以要跳回第 1 页才看得到刚添加的这条 ——
+        // 停在原来那页的话，用户会觉得"提交成功了但列表没变化"。
+        await this.loadCases(1);
         this.notify('用例已添加');
       } catch (e) {
         this.notify('添加失败：' + e.message, true);
@@ -1197,7 +1298,15 @@ createApp({
         await this.api('/api/cases/' + c.id, { method: 'DELETE' });
         // 同步清掉本地记的执行结果，否则界面上会残留下这条用例的状态
         delete this.lastResults[c.id];
-        await this.loadCases();
+        // 删完重新拉当前页。
+        // 【为什么还要判断一次"这页是不是空了"】
+        //   如果删的是这一页的最后一条（比如第 2 页只有 1 条），
+        //   重新拉第 2 页会得到空列表 —— 界面空白，看着像数据全没了。
+        //   这时应该自动退回上一页，用户看到的是连续的列表。
+        await this.loadCases(this.casesPage);
+        if (!this.cases.length && this.casesPage > 1) {
+          await this.loadCases(this.casesPage - 1);
+        }
         this.notify('已删除');
       } catch (e) {
         this.notify('删除失败：' + e.message, true);

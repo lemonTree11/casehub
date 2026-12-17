@@ -4,7 +4,7 @@
 
 一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
 
-当前进度：**后端功能完整 + 前端页面可用 + 142 条自动化测试全绿**，21 个接口 100% 覆盖。
+当前进度：**后端功能完整 + 前端页面可用 + 163 条自动化测试全绿**，21 个接口 100% 覆盖。
 
 ---
 
@@ -41,7 +41,8 @@ casehub/
 ├── app/
 │   ├── database.py          数据库连接、会话工厂、Base、get_db 依赖注入
 │   ├── models.py            四张表：Project / Case / Execution / Environment
-│   ├── schemas.py           接口的输入输出模型（Pydantic）
+│   ├── schemas.py           接口的输入输出模型（Pydantic）+ 通用分页容器 Page
+│   ├── pagination.py        分页公共实现：数总数、取当前页、算总页数
 │   ├── runner.py            执行引擎：把一条用例变成一次真实 HTTP 请求
 │   ├── main.py              应用入口：建表、CORS、注册路由、挂前端
 │   ├── static/
@@ -74,25 +75,49 @@ casehub/
 |---|---|---|
 | GET | `/` | 管理页面 |
 | GET | `/api/health` | 健康检查 |
-| GET | `/api/projects` | 项目列表 |
+| GET | `/api/projects` | 项目列表（分页） |
 | POST | `/api/projects` | 新建项目 |
 | GET | `/api/projects/{id}` | 项目详情 |
 | PATCH | `/api/projects/{id}` | 更新项目 |
 | DELETE | `/api/projects/{id}` | 删除项目（连带删用例和执行历史） |
 | POST | `/api/projects/{id}/run` | 批量执行项目下所有用例（可带 `?env_id=`） |
 | GET | `/api/projects/{id}/stats` | 项目统计（通过率 / 优先级分布 / 按天趋势） |
-| GET | `/api/cases` | 用例列表（支持 `project_id` / `priority` / `keyword`） |
+| GET | `/api/cases` | 用例列表（分页 + `project_id` / `priority` / `keyword` 筛选） |
 | POST | `/api/cases` | 新建用例 |
 | GET | `/api/cases/{id}` | 用例详情 |
 | PATCH | `/api/cases/{id}` | 更新用例 |
 | DELETE | `/api/cases/{id}` | 删除用例（连带删执行历史） |
 | POST | `/api/cases/{id}/execute` | 执行单条用例（可带 `?env_id=`） |
 | GET | `/api/cases/{id}/executions` | 执行历史（`limit` 1–100，最新在前） |
-| GET | `/api/environments` | 环境列表 |
+| GET | `/api/environments` | 环境列表（分页） |
 | POST | `/api/environments` | 新建环境 |
 | GET | `/api/environments/{id}` | 环境详情 |
 | PATCH | `/api/environments/{id}` | 更新环境 |
 | DELETE | `/api/environments/{id}` | 删除环境 |
+
+### 列表接口的分页约定
+
+三个列表接口（项目 / 用例 / 环境）返回结构完全一致，都是分页对象而不是纯数组：
+
+```json
+{
+  "items": [ ... ],     // 当前页的数据
+  "total": 34,          // 符合条件的总条数（不是这一页的条数）
+  "page": 1,            // 当前第几页，从 1 开始
+  "page_size": 20,      // 每页条数
+  "pages": 2            // 总页数，total=0 时为 0
+}
+```
+
+查询参数：`?page=1&page_size=20`。`page` 最小 1，`page_size` 范围 1–100，越界或非数字一律 422。
+
+**三个容易混淆的点**：
+
+- `total` 是**筛选后**的条数。`?project_id=1` 时 total 是该项目的用例数，不是全表条数（实现上 count 基于已带 where 的子查询）
+- 页码越界不报错，返回空 `items` + 真实 `total`，由前端决定是否跳回最后一页
+- `items` 和 `total` 必须分开用。前端"共 N 条"要用 `total`，用 `len(items)` 会显示成每页条数
+
+分页逻辑集中在 `app/pagination.py`，三个接口共用同一个 `paginate()`。
 
 ## 数据结构
 
@@ -126,7 +151,7 @@ casehub/
 
 ## 自动化测试
 
-21 个接口 + 执行引擎全部有覆盖，共 **142 条**，全量跑完约 30 秒。
+21 个接口 + 执行引擎全部有覆盖，共 **163 条**，全量跑完约 35 秒。
 
 ### 怎么跑
 
@@ -181,6 +206,7 @@ runs-on: ${{ matrix.os }}
 | `test_execute.py` | 14 | 单条执行的环境传递、失败也落库、执行历史只返回自己的 |
 | `test_batch_run.py` | 13 | 空项目不报错、执行记录一次性落库、**跨项目隔离** |
 | `test_stats.py` | 14 | 通过率只认最近一次、"最近一次"按 id 判、趋势限 7 天 |
+| `test_pagination.py` | 21 | 默认值、页与页不重叠、**total 是筛选后的数**、总页数向上取整、越界、参数校验 |
 | `test_runner_helpers.py` | 19 | 三个纯函数 `_parse_headers` / `_parse_body` / `_build_url` 的全部分支 |
 | `test_runner.py` | 28 | 执行引擎主流程（打桩成假 HTTP 客户端）、超时与异常兜底 |
 
@@ -201,7 +227,7 @@ import 完成后立刻检查 `engine.url`，一旦发现不包含 `casehub_test_
 **第三道：每个测试重建表**
 `clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`。
 这样第 2 条测试永远看不到第 1 条留下的数据，不用去猜"上一条到底插了几条"。
-SQLite 删除重建空表是毫秒级，142 条约 30 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
+SQLite 删除重建空表是毫秒级，163 条约 35 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
 
 跑完测试后可以顺手核对一下生产库有没有被动过：
 
@@ -292,12 +318,13 @@ db.add(record); db.commit()
 
 已完成：
 
-- ✅ **pytest 自动化测试**：142 条，独立测试库 + 依赖覆盖，21 个接口全覆盖
+- ✅ **pytest 自动化测试**：163 条，独立测试库 + 依赖覆盖，21 个接口全覆盖
+- ✅ **列表分页**：三个列表接口统一分页结构，前端带翻页条
 - ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
 
 待做（按建议顺序）：
 
-1. 列表分页与搜索（撑住几百条用例，现在一次全查出来）
+1. 用例列表的关键词搜索框（后端 `?keyword=` 已支持，前端还没输入框）
 2. 登录鉴权（JWT + 密码哈希），现在局域网内任何人都能增删项目
 3. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）
 4. 执行改异步（后台任务 + 轮询进度），现在批量跑 100 条会让页面等很久

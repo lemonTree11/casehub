@@ -124,25 +124,37 @@ def test_list_projects(client):
     assert r.status_code == 200
     data = r.json()
 
-    assert len(data) == 2
-    assert [p["name"] for p in data] == ["项目A", "项目B"]
+    # 【注意】列表接口改成分页结构后，数据在 data["items"] 里，
+    # 外面还包着 total / page / page_size / pages 四个字段。
+    # 这正是"接口是契约"的代价：改结构，所有调用方都要跟着改。
+    assert data["total"] == 2
+    assert len(data["items"]) == 2
+    assert [p["name"] for p in data["items"]] == ["项目A", "项目B"]
     # 断言 id 严格递增，坐实"按 id 升序"
-    assert data[0]["id"] < data[1]["id"]
+    assert data["items"][0]["id"] < data["items"][1]["id"]
 
 
 def test_list_projects_empty(client):
     """
-    一条数据都没有时，应该返回空列表 []，而不是 404 或 null。
+    一条数据都没有时，items 应该是空列表，而不是 404 或 null。
 
     【这条的价值】
         空列表和"接口挂了"在界面上表现完全不同：
         空列表前端可以显示"还没有项目，点这里新建"，
         404 就只能报错了。空态也是一种合法状态。
+
+    【pages 为什么是 0 而不是 1】
+        没数据时"共 0 页"才是老实说法。
+        如果返回 1 页，前端会渲染出"第 1 页 / 共 1 页"，
+        但点进去是空的，看起来像 bug。
     """
     r = client.get("/api/projects")
 
     assert r.status_code == 200
-    assert r.json() == []
+    data = r.json()
+    assert data["items"] == []
+    assert data["total"] == 0
+    assert data["pages"] == 0
 
 
 # ============================================================
@@ -215,7 +227,7 @@ def test_patch_name(client):
     assert r.json()["name"] == "改名后"
 
     # 再从列表读一次：证明改动落到了数据库，而不是只改了内存里的对象
-    listed = client.get("/api/projects").json()
+    listed = client.get("/api/projects").json()["items"]
     assert [p["name"] for p in listed] == ["改名后"]
 
 
@@ -300,11 +312,12 @@ def test_delete_project_cascades_cases(client):
         assert r.status_code == 201, f"建用例失败：{r.text}"
 
     # 删之前确认用例确实存在
-    assert len(client.get(f"/api/cases?project_id={pid}").json()) == 2
+    assert client.get(f"/api/cases?project_id={pid}").json()["total"] == 2
 
     # 删项目
     assert client.delete(f"/api/projects/{pid}").status_code == 204
 
     # 删之后：用例应该一条不剩
     remaining = client.get(f"/api/cases?project_id={pid}").json()
-    assert remaining == [], f"删项目后仍残留用例：{remaining}"
+    assert remaining["items"] == [], f"删项目后仍残留用例：{remaining['items']}"
+    assert remaining["total"] == 0

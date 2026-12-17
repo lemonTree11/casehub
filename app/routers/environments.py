@@ -19,13 +19,14 @@
     就要顺手把别的环境置为 False —— 这就是 _clear_other_defaults 的职责。
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Environment
-from ..schemas import EnvironmentCreate, EnvironmentOut, EnvironmentUpdate
+from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
+from ..schemas import EnvironmentCreate, EnvironmentOut, EnvironmentUpdate, Page
 
 router = APIRouter(prefix="/api/environments", tags=["环境"])
 
@@ -48,10 +49,23 @@ def _clear_other_defaults(db: Session, keep_id: int | None = None) -> None:
             env.is_default = False
 
 
-# ========== 1. 列表 ==========
-@router.get("", response_model=list[EnvironmentOut], summary="环境列表")
-def list_environments(db: Session = Depends(get_db)):
-    return db.scalars(select(Environment).order_by(Environment.id)).all()
+# ========== 1. 列表（分页）==========
+@router.get("", response_model=Page[EnvironmentOut], summary="环境列表（分页）")
+def list_environments(
+    page: int = Query(1, ge=1, description="页码，从 1 开始"),
+    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="每页条数"),
+    db: Session = Depends(get_db),
+):
+    """
+    环境数量一般很少（几个到十几个），分页看起来用不上。
+
+    但三个列表接口的返回结构必须**保持一致** ——
+    如果项目列表返回分页对象、环境列表返回纯数组，
+    前端就得记住"这个要取 .items、那个不用"，多写两处 if 判断，
+    以后加接口时也容易搞错。一致性比"省一层包装"重要。
+    """
+    stmt = select(Environment).order_by(Environment.id)
+    return paginate(db, stmt, page, page_size)
 
 
 # ========== 2. 新建 ==========

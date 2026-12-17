@@ -188,7 +188,7 @@ def test_list_cases_filter_by_project(client):
     r = client.get(f"/api/cases?project_id={pid_a}")
 
     assert r.status_code == 200
-    data = r.json()
+    data = r.json()["items"]
     assert len(data) == 2
     assert all(c["project_id"] == pid_a for c in data)
 
@@ -209,7 +209,7 @@ def test_list_cases_filter_by_priority_case_insensitive(client):
     r = client.get(f"/api/cases?priority=p0")
 
     assert r.status_code == 200
-    data = r.json()
+    data = r.json()["items"]
     assert len(data) == 2
     assert all(c["priority"] == "P0" for c in data)
 
@@ -230,7 +230,7 @@ def test_list_cases_filter_by_keyword(client):
     r = client.get("/api/cases?keyword=登录")
 
     assert r.status_code == 200
-    titles = [c["title"] for c in r.json()]
+    titles = [c["title"] for c in r.json()["items"]]
     assert len(titles) == 2
     assert "订单创建" not in titles
 
@@ -256,7 +256,7 @@ def test_list_cases_combined_filters(client):
     r = client.get(f"/api/cases?project_id={pid_a}&priority=P0&keyword=登录")
 
     assert r.status_code == 200
-    data = r.json()
+    data = r.json()["items"]
     assert len(data) == 1
     assert data[0]["title"] == "登录成功"
 
@@ -273,7 +273,7 @@ def test_list_cases_newest_first(client):
     _create_case(client, pid, title="第二条")
     _create_case(client, pid, title="第三条")
 
-    titles = [c["title"] for c in client.get("/api/cases").json()]
+    titles = [c["title"] for c in client.get("/api/cases").json()["items"]]
 
     assert titles == ["第三条", "第二条", "第一条"]
 

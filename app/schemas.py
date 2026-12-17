@@ -23,10 +23,54 @@ Pydantic 帮你做的事：
 
 from datetime import datetime
 
+# Generic / TypeVar：用来写"泛型模型"，也就是一个容器装什么类型都行，
+#   具体类型在用的地方再指定（Page[ProjectOut] 表示"装项目的那种页"）
+from typing import Generic, TypeVar
+
 # BaseModel        ：所有模型的父类
 # ConfigDict       ：模型配置（v2 写法，替代 v1 的 class Config）
 # Field            ：给字段加约束和说明，参数会显示在 /docs 上
 from pydantic import BaseModel, ConfigDict, Field
+
+# T 是个"占位类型"，本身没有任何含义。
+# 它的作用是让 Page 能写成"Page[任意模型]"，
+# 真正用到时（比如 Page[CaseOut]）T 才被替换成具体类型。
+T = TypeVar("T")
+
+
+# ============================================================
+# 通用：分页容器（不是某个实体专用，所有列表接口共用）
+# ============================================================
+class Page(BaseModel, Generic[T]):
+    """
+    所有分页列表接口的统一返回结构。
+
+    【为什么不直接返回数组】
+        老版本 GET /api/cases 返回的是 [用例1, 用例2, ...]。
+        要分页就必须知道"总共多少条"，而数组本身装不下这个信息 ——
+        前端只能拿到当前这一页，不知道后面还有几页。
+
+        所以把数组包一层，变成：
+            { "items": [...], "total": 34, "page": 1, "page_size": 20, "pages": 2 }
+
+    【各字段含义】
+        items      当前页的数据（真正的列表内容）
+        total      符合条件的**总条数**（不是当前页条数）
+        page       当前第几页，从 1 开始
+        page_size  每页多少条
+        pages      总页数。total=0 时是 0，其它情况是"向上取整"
+
+    【泛型的好处】
+        同一个 Page 类，配 ProjectOut 就是项目分页，配 CaseOut 就是用例分页。
+        不用为每个实体各写一个 ProjectPage / CasePage / EnvPage。
+        在 FastAPI 里写作 response_model=Page[CaseOut]，/docs 也会正确显示字段。
+    """
+
+    items: list[T]        # 当前页数据
+    total: int            # 总条数
+    page: int             # 当前页码（从 1 开始）
+    page_size: int        # 每页条数
+    pages: int            # 总页数
 
 
 # ============================================================

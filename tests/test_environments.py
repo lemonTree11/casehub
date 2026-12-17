@@ -42,7 +42,11 @@ def _default_names(client) -> list[str]:
         要验证的是"用户看到的默认状态"，而不只是表里的字段。
         万一某天加了缓存层，表对了但接口返回旧的，这条也会红。
     """
-    return [e["name"] for e in client.get("/api/environments").json() if e["is_default"]]
+    return [
+        e["name"]
+        for e in client.get("/api/environments").json()["items"]
+        if e["is_default"]
+    ]
 
 
 # ============================================================
@@ -150,7 +154,7 @@ def test_create_environment_can_be_default_and_listed_first(client):
     _create_env(client, "先建的", "http://a.com", is_default=False)
     _create_env(client, "后建的", "http://b.com", is_default=True)
 
-    names = [e["name"] for e in client.get("/api/environments").json()]
+    names = [e["name"] for e in client.get("/api/environments").json()["items"]]
 
     assert names == ["先建的", "后建的"]
 
@@ -159,11 +163,14 @@ def test_create_environment_can_be_default_and_listed_first(client):
 # 3. 列表 / 详情
 # ============================================================
 def test_list_environments_empty(client):
-    """没有环境时返回空列表，前端可以显示空态。"""
+    """没有环境时 items 为空，前端可以显示空态。"""
     r = client.get("/api/environments")
 
     assert r.status_code == 200
-    assert r.json() == []
+    data = r.json()
+    assert data["items"] == []
+    assert data["total"] == 0
+    assert data["pages"] == 0
 
 
 def test_list_environments_ordered_by_id(client):
@@ -171,7 +178,7 @@ def test_list_environments_ordered_by_id(client):
     _create_env(client, "A", "http://a.com")
     _create_env(client, "B", "http://b.com")
 
-    data = client.get("/api/environments").json()
+    data = client.get("/api/environments").json()["items"]
 
     assert [e["name"] for e in data] == ["A", "B"]
     assert data[0]["id"] < data[1]["id"]

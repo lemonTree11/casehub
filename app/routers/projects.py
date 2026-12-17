@@ -29,7 +29,9 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Case, Environment, Execution, Project
+from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from ..schemas import (
+    Page,
     ProjectCreate,
     ProjectOut,
     ProjectStats,
@@ -59,19 +61,31 @@ router = APIRouter(prefix="/api/projects", tags=["项目"])
 #   ③ 自动把 ORM 对象转成 JSON
 #
 # summary="项目列表"：/docs 上这个接口的标题
-@router.get("", response_model=list[ProjectOut], summary="项目列表")
-def list_projects(db: Session = Depends(get_db)):
+@router.get("", response_model=Page[ProjectOut], summary="项目列表（分页）")
+def list_projects(
+    # 分页参数用 Query 声明，FastAPI 会从 ?page=2&page_size=10 里解析。
+    #   ge=1        ：页码最小 1，传 0 或 -1 直接 422，不会进到业务代码
+    #   le=100      ：每页最多 100 条。**这个上限很重要** ——
+    #                 不限制的话，有人传 page_size=999999 等于把分页关掉了，
+    #                 一次把全表读进内存，正好是分页要防的事。
+    page: int = Query(1, ge=1, description="页码，从 1 开始"),
+    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="每页条数"),
+    db: Session = Depends(get_db),
+):
     """
-    db: Session = Depends(get_db) 是依赖注入：
-        FastAPI 看到 Depends(get_db)，就会在每次请求时调用 get_db()，
-        把产出的 Session 塞给 db 参数。函数结束时自动关闭。
+    返回结构变成了分页容器（不再是纯数组）：
+        { "items": [...], "total": 2, "page": 1, "page_size": 20, "pages": 1 }
 
-    select(Project)            构造"查 projects 表"的语句
-        .order_by(Project.id)  按 id 升序
-    db.scalars(...)            执行查询，取回"单列结果"（这里是 Project 对象）
-        .all()                 全部取出来，返回列表
+    【这个改动是破坏性的，要知道影响谁】
+        老调用方写的是 `for p in resp.json()`，现在必须改成 `resp.json()["items"]`。
+        前端三处调用和八条测试已经同步改了 —— 这就是"接口是契约"的实际代价：
+        改了结构，所有消费方都得跟着改，所以改之前要先评估影响面。
+
+    具体实现只有两行：拼语句、交给 paginate()。
+    分页的通用逻辑（数总数、算页数）都在 app/pagination.py 里，三个列表接口共用。
     """
-    return db.scalars(select(Project).order_by(Project.id)).all()
+    stmt = select(Project).order_by(Project.id)
+    return paginate(db, stmt, page, page_size)
 
 
 # ========== 2. 新建 ==========

@@ -20,33 +20,42 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..models import Case, Environment, Execution, Project
-from ..schemas import CaseCreate, CaseOut, CaseUpdate, ExecutionOut
+from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
+from ..schemas import CaseCreate, CaseOut, CaseUpdate, ExecutionOut, Page
 from ..runner import execute_case as run_case
 
 router = APIRouter(prefix="/api/cases", tags=["用例"])
 
 
-# ========== 1. 列表（带筛选）==========
-@router.get("", response_model=list[CaseOut], summary="用例列表")
+# ========== 1. 列表（带筛选 + 分页）==========
+@router.get("", response_model=Page[CaseOut], summary="用例列表（筛选 + 分页）")
 def list_cases(
     # Query(None, description=...) 表示这是一个"查询参数"：
-    #   GET /api/cases?project_id=1&priority=P0&keyword=登录
+    #   GET /api/cases?project_id=1&priority=P0&keyword=登录&page=2
     # 类型加 | None 表示可以不传；不传就是 None，等于不按这个条件筛。
     # description 会显示在 /docs 的参数说明里。
     project_id: int | None = Query(None, description="按项目筛选"),
     priority: str | None = Query(None, description="按优先级筛选"),
     keyword: str | None = Query(None, description="按标题模糊搜索"),
+    page: int = Query(1, ge=1, description="页码，从 1 开始"),
+    page_size: int = Query(DEFAULT_PAGE_SIZE, ge=1, le=MAX_PAGE_SIZE, description="每页条数"),
     db: Session = Depends(get_db),
 ):
     """
-    这是"条件拼装"的典型写法：
-        先构造一个基础查询 select(Case)，
-        然后每满足一个条件，就用 .where(...) 往上叠一层过滤。
-        最后一次性执行。
+    这是"条件拼装 + 分页"的典型写法，顺序很重要：
 
-    好处是：0 个条件 = 查全部；3 个条件 = 交集；不用写 8 个 if/else 分支。
+        第 1 步：构造基础查询 select(Case)
+        第 2 步：每满足一个筛选条件，就用 .where(...) 往上叠一层
+        第 3 步：排序
+        第 4 步：交给 paginate() 去数总数、取当前页
+
+    【分页和筛选必须同时生效】
+        paginate() 里的 count 是基于"已拼好 where 的语句"做子查询，
+        所以 total 是"筛选后的总条数"，不是全表条数。
+        比如项目 1 有 34 条用例、全表共 200 条，
+        请求 ?project_id=1 时 total 必须是 34 —— 否则前端会显示 10 页，
+        翻到第 2 页却全是空的。
     """
-
     stmt = select(Case)   # stmt = statement，可变的查询语句对象
 
     if project_id is not None:
@@ -64,8 +73,12 @@ def list_cases(
         # 这样搜 "登录" 能同时命中 "用户登录接口"、"登录失败密码错误"
         stmt = stmt.where(Case.title.ilike(f"%{keyword}%"))
 
-    # order_by(Case.id.desc())：按 id 倒序，最新建的用例排最前面
-    return db.scalars(stmt.order_by(Case.id.desc())).all()
+    # order_by(Case.id.desc())：按 id 倒序，最新建的用例排最前面。
+    # 排序一定要在分页之前确定，否则每页的顺序可能是随机的，
+    # 翻页时会出现"同一条用例在第 1 页和第 2 页都出现"的经典 bug。
+    stmt = stmt.order_by(Case.id.desc())
+
+    return paginate(db, stmt, page, page_size)
 
 
 # ========== 2. 新建 ==========
