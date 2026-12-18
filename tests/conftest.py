@@ -35,12 +35,32 @@ import pytest
 # 【为什么不用内存库 ":memory:"？】
 #    内存库听着更干净，但它在 SQLite 里有个坑：每个连接都是一个独立的空库，
 #    create_all 建的表在另一个连接里看不到。用临时文件最省事，跑完删掉就行。
-_TMP_ROOT = Path(tempfile.mkdtemp(prefix="casehub_test_"))   # 系统临时目录下新建唯一文件夹
-_TEST_DB = _TMP_ROOT / "test.db"
+#
+# 【两种模式：默认 SQLite 临时库，也可以用环境变量换成 MySQL】
+#    默认（什么都不设）：
+#        pytest  → 自动建一个临时 SQLite 文件，跑完删掉，最适合日常开发
+#    想验证 MySQL 兼容性时：
+#        $env:CASEHUB_TEST_DATABASE_URL="mysql+pymysql://用户:密码@127.0.0.1:3306/casehub_test"
+#        pytest
+#    此时 conftest 不再造临时目录，而是直接用你给的库 —— **库名里必须带 test**，
+#    下面那道安全阀会检查，防止把测试数据写进真正的业务库。
+#
+#    【为什么这件事值得单独做一个开关】
+#        日常开发用 SQLite 更快（毫秒级建表、不用起服务）；
+#        但"换 MySQL 会不会炸"这个问题，只有真的在 MySQL 上跑一遍测试才能回答。
+#        把两种模式做成一个环境变量，改库这件事就变成了"跑一次 pytest"。
+_TEST_URL = os.environ.get("CASEHUB_TEST_DATABASE_URL")
+if _TEST_URL:
+    # 外部指定的库（通常是 MySQL）。不建临时目录，也不在结束时删库
+    _TMP_ROOT = None
+    os.environ["CASEHUB_DATABASE_URL"] = _TEST_URL
+else:
+    _TMP_ROOT = Path(tempfile.mkdtemp(prefix="casehub_test_"))   # 系统临时目录下新建唯一文件夹
+    _TEST_DB = _TMP_ROOT / "test.db"
 
-# as_posix() 把 Windows 的反斜杠 \ 换成正斜杠 /，
-# 因为 SQLAlchemy 的连接串里反斜杠会被当转义符，容易出怪问题。
-os.environ["CASEHUB_DATABASE_URL"] = "sqlite:///" + _TEST_DB.as_posix()
+    # as_posix() 把 Windows 的反斜杠 \ 换成正斜杠 /，
+    # 因为 SQLAlchemy 的连接串里反斜杠会被当转义符，容易出怪问题。
+    os.environ["CASEHUB_DATABASE_URL"] = "sqlite:///" + _TEST_DB.as_posix()
 
 # bcrypt 代价因子降到 4（生产默认 12）。同样是 import 前必须设好。
 # 理由：每条测试都要登录一次做密码校验，rounds=12 一次 0.2 秒，
@@ -61,11 +81,23 @@ from app.routers.auth import DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_USERNAME, ens
 # 安全阀：万一隔离没生效，宁可让测试直接报错，也不能去动生产库
 # ============================================================
 # 这是"防呆"设计。隔离逻辑本身可能有 bug（比如环境变量名拼错），
-# 一旦失效，后面的测试就会在你真实的 casehub.db 上增删数据。
+# 一旦失效，后面的测试就会在你真实的 casehub.db / casehub 库上增删数据。
 # 加这一道检查，失效时会立刻抛异常，测试根本跑不起来 —— 比默默污染数据好一万倍。
-if "casehub_test_" not in str(engine.url):
+#
+# 两种模式各有一条判据：
+#   临时 SQLite 模式 → 连接串里必须出现 casehub_test_（那是 mkdtemp 生成的前缀）
+#   外部指定模式     → 连接串里的库名必须带 test（如 casehub_test），
+#                      挡住"手滑把 CASEHUB_TEST_DATABASE_URL 指向了生产库"这种情况
+_ENGINE_URL_STR = str(engine.url)
+if _TMP_ROOT is None:
+    if "test" not in _ENGINE_URL_STR.lower():
+        raise RuntimeError(
+            f"外部测试库的库名里必须包含 test！当前 engine 指向：{_ENGINE_URL_STR}\n"
+            "为防止污染业务库，测试已中止。请把库名改成 casehub_test 之类。"
+        )
+elif "casehub_test_" not in _ENGINE_URL_STR:
     raise RuntimeError(
-        f"测试数据库没有生效！当前 engine 指向：{engine.url}\n"
+        f"测试数据库没有生效！当前 engine 指向：{_ENGINE_URL_STR}\n"
         "为防止污染生产库 casehub.db，测试已中止。"
     )
 
@@ -211,8 +243,16 @@ def pytest_sessionfinish(session, exitstatus):
     解决办法两步：
         1. engine.dispose()  —— 主动关掉连接池里的所有连接，释放句柄
         2. 加几次重试       —— Windows 释放句柄有几十毫秒延迟，删早了还是会失败
+
+    【外部 MySQL 模式下不删任何东西】
+        那种模式下 _TMP_ROOT 是 None，库是你自己建的。
+        conftest 只负责 dispose 连接，不碰库 —— 删库这种事不该由测试脚本偷偷干。
+        库里会留下 5 张空表，下次跑测试会先 drop 再 create，无害。
     """
     engine.dispose()   # 关掉所有连接，释放 .db 文件句柄
+
+    if _TMP_ROOT is None:
+        return          # 外部库：不删
 
     for attempt in range(5):
         try:

@@ -9,3 +9,7 @@ PyJWT==2.15.1
 bcrypt==5.1.0
 # 数据库迁移：表结构的版本管理（app/main.py 启动时也会用到）
 alembic==1.20.1
+# MySQL 驱动：SQLAlchemy 连 MySQL 时需要一个"翻译官"，pymysql 是纯 Python 实现，
+# 不用编译、装完就能用。只有把 CASEHUB_DATABASE_URL 切成 mysql+pymysql:// 时才用得上，
+# 平时跑 SQLite 完全用不到它 —— 但放进 requirements 里，别人 clone 下来就一步到位。
+pymysql==1.2.4

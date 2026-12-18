@@ -208,23 +208,18 @@ def test_legacy_execution_without_operator(client, db):
         加 NOT NULL 列时最经典的翻车是"老数据塞不进去"，
         但更隐蔽的是"塞进去了，读的时候炸"。这里直接造一条老记录验证读路径：
         接口要返回 200，user_id=None、username=""，前端显示"—"。
-    """
-    db.add(
-        Execution(
-            case_id=0,          # 故意指向一个不存在的用例：历史查询不 join cases
-            passed=True,
-            reason="迁移前的老记录",
-            expected_status=200,
-            actual_status=200,
-            elapsed_ms=5,
-            response_body="ok",
-            user_id=None,
-            username="",
-        )
-    )
-    db.commit()
 
-    # 需要一个真实用例才能调历史接口，所以另建一条
+    【2026-12 换 MySQL 时这里红过一次，值得记一下】
+        最早这条测试故意用 case_id=0（不存在的用例）来造老数据，理由是
+        "历史查询不 join cases，随便给个 id 也能读出来"。在 SQLite 上能过，
+        因为 SQLite **默认不检查外键**；换到 MySQL 立刻报 1452：
+        Cannot add or update a child row: a foreign key constraint fails。
+        也就是说：这条测试原本在验证一个"数据库根本不允许存在的数据"。
+        现在改成先建真实用例、再用真实 case_id 造老记录 —— 测的还是
+        "user_id 为 NULL 时能不能读"，不再顺手依赖"SQLite 不查外键"这个特性。
+        （顺带一个知识点：SQLite 要开 `PRAGMA foreign_keys=ON` 才管外键，
+          默认是关的，所以同一个 bug 在 SQLite 上永远看不出来。）
+    """
     project, cases = _make_project_with_case(client, 1)
     db.add(
         Execution(

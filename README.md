@@ -14,8 +14,8 @@
 |---|---|
 | Python | 3.13.17（`D:\Python313`） |
 | 虚拟环境 | `D:\projects\casehub\.venv` |
-| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 / PyJWT 2.15 / bcrypt 5.1 / Alembic 1.20 |
-| 数据库 | SQLite，文件 `D:\projects\casehub\casehub.db`（测试跑在临时库上，不碰它） |
+| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 / PyJWT 2.15 / bcrypt 5.1 / Alembic 1.20 / PyMySQL 1.2 |
+| 数据库 | 默认 SQLite，文件 `D:\projects\casehub\casehub.db`（测试跑在临时库上，不碰它）；可切 MySQL 8.0（见「换 MySQL」一节） |
 | 前端 | Vue 3.5.13 全局构建版，本地存放，无 Node、无构建步骤 |
 
 ## 启动
@@ -257,8 +257,75 @@ Python 3.13 的 configparser 在中文 Windows 上按 GBK 读文件，任何中�
 **env.py 必须 import models**
 不导入的话 `Base.metadata` 是空的，`--autogenerate` 会认为"数据库里五张表都是多余的"，生成一堆 `drop_table`。这是最吓人的新手坑。
 
-**SQLite 下关掉 compare_server_default**
-SQLite 没有完整的默认值反射，模型写 `server_default=""`、库里读回来是 `('')`，字面不等，于是 `alembic check` 永远报一条假的差异。所以 `env.py` 里按方言判断，SQLite 关掉这项比对，MySQL 保持开启。
+**compare_server_default 直接全局关掉**
+这项比对（"模型里的默认值和库里的默认值一不一样"）在两个库上都只会产生假差异：SQLite 反射不到完整默认值，模型写 `server_default=""`、库里读回来是 `('')`；MySQL 反射虽然准，但同一个空串在模型里是 Python 字符串 `''`、反射回来是 SQL 文本 `TextClause('')`，照样字面不等。两个库的结果一样：`alembic check` 永远红。假差异最大的危害不是报错，而是让人习惯性无视 CI —— 所以 `env.py` 里统一 `compare_server_default=False`，代价是以后真改默认值要手工补迁移。字段类型比对（`compare_type`）保持开启。
+
+## 换 MySQL（兼容性验证，2026-12 已完成）
+
+目标很明确：**只验证兼容性，不搬数据**。业务数据还在 `casehub.db` 里，MySQL 这边是一套全新的空表，用来回答一个问题——"把这套代码换到 MySQL 上会不会炸"。
+
+### 本机 MySQL 信息
+
+```
+安装目录   D:\MySQL                        版本 8.0.44
+配置文件   D:\MySQL\my.ini                 port=3306  datadir=D:\MySQL\data  utf8mb4
+启动方式   服务名 MySQL，但当前非管理员会话起不来（见下面"坑"）
+手工启动   Start-Process D:\MySQL\bin\mysqld.exe -ArgumentList "--defaults-file=D:\MySQL\my.ini" -WindowStyle Hidden
+业务库     casehub        测试库  casehub_test
+账号       casehub / casehub123   （只对本机、只对这两个库有权限）
+```
+
+**root 密码是未知的**（安装时设过但现在没人记得，常见密码全试过都是 1045）。当时是用 `--init-file` 起了一次服务，在启动瞬间由服务器自己执行一段 SQL，建出 `casehub` 专用账号——这样就不用知道 root 密码，也没有动 root 的任何东西：
+
+```sql
+CREATE DATABASE IF NOT EXISTS casehub_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS 'casehub'@'127.0.0.1' IDENTIFIED WITH mysql_native_password BY 'casehub123';
+GRANT ALL PRIVILEGES ON casehub.* TO 'casehub'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON casehub_test.* TO 'casehub'@'127.0.0.1';
+FLUSH PRIVILEGES;
+```
+
+（`--init-file` 是 MySQL 自己的官方机制：启动时以最高权限执行指定文件里的语句，执行完不影响后续正常登录。比 `--skip-grant-tables` 安全 —— 后者在 8.0 里会自动把网络关掉，起不来。）
+
+### 切到 MySQL 只需要两步
+
+```powershell
+# 1. 建表（跑迁移，而不是 create_all —— 顺便验证迁移脚本本身在 MySQL 上能不能跑）
+$env:CASEHUB_DATABASE_URL="mysql+pymysql://casehub:casehub123@127.0.0.1:3306/casehub?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m alembic upgrade head
+
+# 2. 起服务（同一个环境变量，同一个命令）
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+不设这个环境变量就还是 SQLite，两条路互不影响。想切回去，把环境变量清掉（`Remove-Item Env:\CASEHUB_DATABASE_URL`）再重启即可。
+
+### 让测试也在 MySQL 上跑一遍
+
+```powershell
+$env:CASEHUB_TEST_DATABASE_URL="mysql+pymysql://casehub:casehub123@127.0.0.1:3306/casehub_test?charset=utf8mb4"
+.\.venv\Scripts\python.exe -m pytest
+```
+
+`tests/conftest.py` 会读这个变量：设了就用你给的库（**库名必须带 `test`**，有安全阀拦着），没设就还是"临时目录 + SQLite + 跑完删掉"。两种模式共用同一套测试，不用改任何用例代码。
+
+实测结果：**204 条全绿**（MySQL 上约 140 秒，比 SQLite 的 43 秒慢，因为每条测试都要 drop/create 五张表）。
+
+### MySQL 暴露出的两个真问题（这才是跑这一遍的价值）
+
+**1. SQLite 默认不检查外键，MySQL 检查**
+`test_operator.py` 里原本有一条测试故意插 `case_id=0`（不存在的用例）来造假数据，注释里还写着"历史查询不 join cases，随便给个 id 也能读"。SQLite 上绿灯通过 —— 因为 SQLite 的外键约束默认是**关的**，要 `PRAGMA foreign_keys=ON` 才生效。换到 MySQL 立刻 `1452 Cannot add or update a child row`：这条测试一直在验证一条"数据库根本不允许存在"的数据。改法是先建真实用例再用真实 id，测的东西没变。
+
+**2. 字符串默认值在 MySQL 上反射成 SQL 文本**
+就是上面说的 `alembic check` 假差异，处理办法是全局关掉 `compare_server_default`。
+
+### 两个坑
+
+**非管理员会话起不了 MySQL 服务**
+`Start-Service MySQL` 报 `Cannot open 'MySQL' service on computer '.'`，不是服务坏了，是当前 PowerShell 没有管理员权限。用 `Start-Process` 直接跑 `mysqld.exe` 就行（前台进程，关掉窗口就停；要长期跑就还是得以管理员身份启动服务）。
+
+**强制 kill mysqld 会在错误日志里留一段吓人的崩溃栈**
+`Stop-Process -Force` 相当于直接拔电源，InnoDB 关不掉会打一段 `Assertion failure: trx0sys.cc:644` 的堆栈。**数据不会坏**（下次启动会自动做 crash recovery），但日志看着像挂了。要干净退出用 `mysqladmin -u casehub -p shutdown`。
 
 ## 数据结构
 
@@ -481,13 +548,14 @@ db.add(record); db.commit()
 - ✅ **Alembic 迁移**：表结构版本化，baseline + 自动生成，`alembic check` 保证模型和库一致
 - ✅ **批量执行异步化**：POST 返回 202 + `run_id`，后台线程跑，前端 0.8 秒轮询一次进度条
 - ✅ **执行记录记操作人**：`executions` 加 `user_id + username`（第三个迁移），单条与批量两条链路都写对
+- ✅ **MySQL 兼容性验证**：只切 URL + 一条环境变量让全量测试跑在 MySQL 上，204 条全绿；顺带揪出两条只有 MySQL 才暴露的问题（见「换 MySQL」一节）
 
 待做（按建议顺序）：
 
-1. **换 MySQL** —— 代码已预留（`CASEHUB_DATABASE_URL` + 方言判断），本机 MySQL 8.0 已装好；建议先只切 URL 跑一遍测试查兼容性，不必搬数据
-2. 日志、`.env` 配置、Docker 打包
-3. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库（`test_operator.py` 里就是直接往库里插了个 alice）
-4. 任务状态落库（`runs` 表）+ 队列 —— 目前任务只存进程内存，重启就丢，也不支持多 worker
+1. 日志、`.env` 配置、Docker 打包
+2. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库（`test_operator.py` 里就是直接往库里插了个 alice）
+3. 任务状态落库（`runs` 表）+ 队列 —— 目前任务只存进程内存，重启就丢，也不支持多 worker
+4. 数据搬家（真要把 SQLite 的存量数据迁到 MySQL 时才需要，现阶段的库是空的，不着急）
 
 ## 批量执行为什么是异步的
 

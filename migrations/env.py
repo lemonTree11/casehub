@@ -73,14 +73,20 @@ config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 # 代码里的"理想结构"：models.py 那五个表
 target_metadata = Base.metadata
 
-# 当前连的是不是 SQLite。
-# 【为什么需要这个判断】
-#   compare_server_default（比对"字段默认值"）在 SQLite 上不可靠：
-#   SQLite 没有完整的默认值反射，Alembic 读到的是建表语句里的原始文本，
-#   比如模型写 server_default="" ，库里读回来是 ('') ，两者字面不等，
-#   于是 alembic check / autogenerate 会**永远**报一条假的 modify_default。
-#   关掉它，SQLite 下就不再产生这种噪音；MySQL 上反射是准确的，保持开启。
-IS_SQLITE = DATABASE_URL.startswith("sqlite")
+# 【为什么干脆全局关掉 compare_server_default（2026-12 换 MySQL 时改的）】
+#   这个开关本意是"发现模型里的默认值和库里的默认值不一致，就生成迁移"。
+#   听起来很美好，实际在两个库上都只会制造噪音：
+#     SQLite：没有完整的默认值反射，读回来的是建表语句原始文本，
+#             模型写 server_default=""，库里读回来是 ('')，字面不等 → 假差异
+#     MySQL ：类型虽然准确，但字符串默认值同样对不上字面量 ——
+#             模型是 DefaultClause('')（Python 字符串），反射回来是
+#             DefaultClause(TextClause(''))（SQL 文本），于是 alembic check
+#             永远报 executions.env_name / username 两条 modify_default。
+#   假差异比"漏掉真差异"更麻烦：它会让 CI 里的 alembic check 长期是红的，
+#   红久了大家就开始无视它，那这道检查就彻底废了。
+#   代价是：以后真改了某个字段的 server_default，autogenerate 不会自动给你写迁移，
+#   要手工补。这个代价可以接受 —— 我们本来也不会随手改默认值。
+#   字段类型（compare_type）照旧开着，那个判断在两个库上都可靠。
 
 
 # ============================================================
@@ -115,10 +121,10 @@ def run_migrations_online() -> None:
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
-            # compare_type：字段类型变了要能发现（这个在 SQLite 上也准，保留）
-            # compare_server_default：SQLite 上必须关掉，原因见上面 IS_SQLITE 的说明
+            # compare_type：字段类型变了要能发现（两个库上都准，保留）
+            # compare_server_default：关掉，原因见上面那段长注释
             compare_type=True,
-            compare_server_default=not IS_SQLITE,
+            compare_server_default=False,
             # render_as_batch：SQLite 不支持 ALTER COLUMN，
             #   开启后 Alembic 会用"建临时表→拷数据→改名"的方式模拟改列。
             #   对 MySQL 无副作用，所以一直开着即可。

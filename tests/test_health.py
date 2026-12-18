@@ -44,10 +44,19 @@ def test_database_is_isolated():
     验证数据库隔离真的生效了。
 
     这条测试本身就是 conftest.py 里那个"安全阀"的加强版：
-    它会把当前实际连接的库地址打印出来，肉眼可见是临时目录，
-    而不是 D:\\projects\\casehub\\casehub.db。
+    它会把当前实际连接的库地址打印出来，
+    一眼就能看出连的到底是临时库/测试库，还是你的业务库。
+
+    【两种合法形态（对应 conftest.py 的两种模式）】
+        默认模式   ：sqlite:///C:/Users/.../Temp/casehub_test_xxxx/test.db
+        MySQL 模式 ：mysql+pymysql://casehub:***@127.0.0.1:3306/casehub_test
+      共同点：地址里一定带 test —— 临时目录前缀 casehub_test_，或者库名 casehub_test。
+      所以这里不写死某一种前缀，只要求"含 test 且不是业务库"。
+      （最早这里写死了 casehub_test_，一换 MySQL 就误报，属于测试自己太死板。）
     """
     from app.database import engine
 
-    url = str(engine.url)
-    assert "casehub_test_" in url, f"测试库没生效，当前指向：{url}"
+    url = str(engine.url).lower()
+    assert "test" in url, f"测试库没生效，当前指向：{url}"
+    # 再兜一道：绝对不能是每天在用的业务库
+    assert "casehub.db" not in url, f"测试竟然指向了生产 SQLite 库：{url}"
