@@ -4,7 +4,7 @@
 
 一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
 
-当前进度：**后端功能完整 + 前端页面可用 + 登录鉴权已上线 + 194 条自动化测试全绿**，23 个接口 100% 覆盖。
+当前进度：**后端功能完整 + 前端页面可用 + 登录鉴权已上线 + 批量执行已异步化 + 198 条自动化测试全绿**，24 个接口 100% 覆盖。
 
 ---
 
@@ -45,13 +45,15 @@ casehub/
 │   ├── security.py          密码哈希、JWT 签发与校验、get_current_user 依赖
 │   ├── pagination.py        分页公共实现：数总数、取当前页、算总页数
 │   ├── runner.py            执行引擎：把一条用例变成一次真实 HTTP 请求
+│   ├── tasks.py             后台批量执行：内存任务表 + run_batch（异步状态机）
 │   ├── main.py              应用入口：建表、建默认管理员、注册路由、挂前端
 │   ├── static/
 │   │   ├── index.html       前端页面（样式 + 结构 + 逻辑都在里面，含登录页）
 │   │   └── vue.global.prod.js  Vue 3 本地副本（不依赖 CDN）
 │   └── routers/
 │       ├── auth.py          登录 + 当前用户 + 默认管理员初始化
-│       ├── projects.py      项目接口 + 批量执行 + 统计
+│       ├── projects.py      项目接口 + 批量执行（派活）+ 统计
+│       ├── runs.py          批量执行的进度查询（GET /api/runs/{run_id}）
 │       ├── cases.py         用例接口 + 单条执行 + 执行历史
 │       └── environments.py  环境接口（域名 + 公共请求头）
 ├── tests/
@@ -62,7 +64,7 @@ casehub/
 │   ├── test_cases.py        用例接口 17 条
 │   ├── test_environments.py 环境接口 19 条
 │   ├── test_execute.py      单条执行接口 14 条
-│   ├── test_batch_run.py    批量执行接口 13 条
+│   ├── test_batch_run.py    批量执行接口 17 条（含异步契约与轮询）
 │   ├── test_stats.py        统计接口 14 条
 │   ├── test_runner_helpers.py  执行引擎的纯函数 19 条
 │   └── test_runner.py          执行引擎主流程 28 条
@@ -91,7 +93,8 @@ casehub/
 | GET | `/api/projects/{id}` | 项目详情 |
 | PATCH | `/api/projects/{id}` | 更新项目 |
 | DELETE | `/api/projects/{id}` | 删除项目（连带删用例和执行历史） |
-| POST | `/api/projects/{id}/run` | 批量执行项目下所有用例（可带 `?env_id=`） |
+| POST | `/api/projects/{id}/run` | 批量执行（异步，**202**，返回 `run_id`，可带 `?env_id=`） |
+| GET | `/api/runs/{run_id}` | 批量执行进度（轮询用：done/total、当前用例、明细） |
 | GET | `/api/projects/{id}/stats` | 项目统计（通过率 / 优先级分布 / 按天趋势） |
 | GET | `/api/cases` | 用例列表（分页 + `project_id` / `priority` / `keyword` 筛选） |
 | POST | `/api/cases` | 新建用例 |
@@ -288,7 +291,7 @@ SQLite 没有完整的默认值反射，模型写 `server_default=""`、库里�
 
 ## 自动化测试
 
-23 个接口 + 执行引擎全部有覆盖，共 **194 条**，全量跑完约 34 秒。
+24 个接口 + 执行引擎全部有覆盖，共 **198 条**，全量跑完约 40 秒。
 
 ### 怎么跑
 
@@ -317,7 +320,7 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 ### CI：每次 push 自动跑
 
-`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 194 条测试。
+`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 198 条测试。
 
 看结果去仓库的 **Actions** 标签页，或直接点 README 顶部那个 badge。绿色说明全过，红色点进去能看到具体哪条挂了、挂在哪一行。失败时还能下载 `pytest-report` 这个 artifact（JUnit XML 格式）。
 
@@ -342,7 +345,7 @@ runs-on: ${{ matrix.os }}
 | `test_cases.py` | 17 | 三条件叠加筛选、PATCH 不能把用例挪到别的项目、headers 允许任何字符串 |
 | `test_environments.py` | 19 | **全局只有一个默认环境**、删环境后历史记录仍可读 |
 | `test_execute.py` | 14 | 单条执行的环境传递、失败也落库、执行历史只返回自己的 |
-| `test_batch_run.py` | 13 | 空项目不报错、执行记录一次性落库、**跨项目隔离** |
+| `test_batch_run.py` | 17 | 空项目不报错、逐条落库、**跨项目隔离**、异步契约（202 / 轮询 / 任务失效 / 排队期删除用例） |
 | `test_stats.py` | 14 | 通过率只认最近一次、"最近一次"按 id 判、趋势限 7 天 |
 | `test_pagination.py` | 22 | 默认值、页与页不重叠、**total 是筛选后的数**、总页数向上取整、越界、参数校验 |
 | `test_runner_helpers.py` | 19 | 三个纯函数 `_parse_headers` / `_parse_body` / `_build_url` 的全部分支 |
@@ -365,7 +368,7 @@ import 完成后立刻检查 `engine.url`，一旦发现不包含 `casehub_test_
 **第三道：每个测试重建表**
 `clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`，然后补建默认管理员（`drop_all` 会把 admin 一起删掉，不补的话所有测试都会因登录失败而挂）。
 这样第 2 条测试永远看不到第 1 条留下的数据，不用去猜"上一条到底插了几条"。
-SQLite 删除重建空表是毫秒级，194 条约 34 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
+SQLite 删除重建空表是毫秒级，198 条约 40 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
 
 跑完测试后可以顺手核对一下生产库有没有被动过：
 
@@ -400,7 +403,7 @@ monkeypatch.setattr(runner.httpx, "Client", FakeClient)
 
 # test_execute.py / test_batch_run.py：替换路由里导入的执行函数
 monkeypatch.setattr("app.routers.cases.run_case", fake_run)
-monkeypatch.setattr("app.routers.projects.run_case", fake_run)
+monkeypatch.setattr(tasks, "run_case", fake_run)   # 执行逻辑已搬到 app.tasks
 ```
 
 **这里有个必须理解的知识点：改哪个名字。**
@@ -452,35 +455,70 @@ db.add(record); db.commit()
 - 用系统 PATH 里的 `python` 找不到 httpx，依赖都在 `.venv`
 - 全局 `select { min-width: 260px }` 会把表单里的小下拉一起撑坏 —— 全局选择器影响面比想象的大
 - 请求头写错 JSON 时，执行器会**静默降级成空头**继续跑，所以前端提交前先 `JSON.parse` 校验
-- 单个/批量执行都是同步阻塞，用例多时会等较久（改异步是后续计划）
+- 单个执行是同步的（一条几百毫秒，异步反而多一次往返）；**批量执行已异步**
 - `insert into users` 前忘了 `create_all` 不会改已有表 —— 新增 `users` 是**建新表**，所以不用迁移；但以后给 `users` 加列就必须 ALTER
 - JWT 的 `sub` 必须是**字符串**。传 `int` 时 PyJWT 校验会报 `Subject must be a string`，token 直接作废
 - `bcrypt` 只认前 72 字节，超长部分静默丢弃。所以登录接口在 Pydantic 层就把密码限制到 72 字符
-- 测试里每条用例都走一次登录，`rounds=12` 会让 194 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
+- 测试里每条用例都走一次登录，`rounds=12` 会让 198 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
 
 ## 下一阶段计划
 
 已完成：
 
-- ✅ **pytest 自动化测试**：194 条，独立测试库 + 依赖覆盖，23 个接口全覆盖
+- ✅ **pytest 自动化测试**：198 条，独立测试库 + 依赖覆盖，24 个接口全覆盖
 - ✅ **列表分页**：三个列表接口统一分页结构，前端带翻页条
 - ✅ **用例搜索与筛选**：标题关键词（防抖 300ms）+ 优先级下拉，翻页时保留条件
 - ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
 - ✅ **登录鉴权**：JWT + bcrypt，三组业务路由全部受保护，前端登录页 + 自动续期校验
 - ✅ **Alembic 迁移**：表结构版本化，baseline + 自动生成，`alembic check` 保证模型和库一致
+- ✅ **批量执行异步化**：POST 返回 202 + `run_id`，后台线程跑，前端 0.8 秒轮询一次进度条
 
 待做（按建议顺序）：
 
-1. **执行改异步**（后台任务 + 轮询进度）—— 批量跑 100 条时页面现在只能干等，这是当前最明显的体验短板
-2. **执行记录加 `user_id`** —— "谁跑的"这一栏现在是空的
-3. **换 MySQL** —— 代码已预留（`CASEHUB_DATABASE_URL` + 方言判断），本机 MySQL 8.0 已装好；建议先只切 URL 跑一遍测试查兼容性，不必搬数据
-4. 日志、`.env` 配置、Docker 打包
-5. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库
+1. **执行记录加 `user_id`** —— "谁跑的"这一栏现在是空的
+2. **换 MySQL** —— 代码已预留（`CASEHUB_DATABASE_URL` + 方言判断），本机 MySQL 8.0 已装好；建议先只切 URL 跑一遍测试查兼容性，不必搬数据
+3. 日志、`.env` 配置、Docker 打包
+4. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库
+5. 任务状态落库（`runs` 表）+ 队列 —— 目前任务只存进程内存，重启就丢，也不支持多 worker
+
+## 批量执行为什么是异步的
+
+改之前 `POST /api/projects/{id}/run` 是同步的：请求进来，一条一条跑完才返回。
+10 条用例每条 1 秒，浏览器转 10 秒圈；100 条直接撞上超时，用户以为"点了没反应"，实际服务端还在跑。
+
+现在拆成两步：
+
+```
+POST /api/projects/1/run          → 202  {run_id, status:"pending", total:9}   （约 10 毫秒）
+GET  /api/runs/{run_id}           → 200  {status:"running", done:4, passed:3, failed:1,
+                                          current_case_title:"查询用户详情", results:[...]}
+GET  /api/runs/{run_id}           → 200  {status:"finished", done:9, passed:7, failed:2, duration_ms:3120}
+```
+
+请求线程只做三件事：校验项目/环境存在 → 查出用例 id 列表 → 登记任务并 `background.add_task(...)`。
+真正跑用例的是 `app/tasks.py` 的 `run_batch`，在响应发出之后才启动（Starlette 把同步函数丢进线程池，不阻塞事件循环）。
+
+**几个刻意的取舍**
+
+| 决定 | 理由 |
+|---|---|
+| 任务状态存内存字典，不落库 | 零依赖零迁移，能先把"状态机"这件事看明白。代价：重启丢失、多 worker 不共享 —— 单 worker 自用足够。要做生产级就落 `runs` 表 + Celery/RQ |
+| 后台逐条 `commit` | 一次性提交会让"进度 10/10、库里 0 条"这种假状态出现。逐条提交，进度和库同步。代价是每条多一次 IO |
+| 用例 id 列表在**请求里**查好 | 否则跑到一半新建的用例会被莫名其妙也跑掉，而进度条的分母还是老数字，最后 `done > total` |
+| 排队期间被删的用例算一条失败 | `total` 已定死，`done` 必须往上走，否则进度条永远差一格卡在 90% |
+| 单条执行保持同步 | 一次请求几百毫秒，异步化只是多一次往返，更慢 |
+
+**前端轮询用递归 `setTimeout` 而不是 `setInterval`**：`setInterval` 不管上一次请求回没回来，到点就再发，网络一慢请求会堆积然后一股脑返回；递归写法是"上一次回来了再等 0.8 秒"，天然不会叠加。
+
+**任务丢了的提示**：服务重启后轮询会拿到 404，前端专门提示"任务已失效（后端可能重启过），请重新执行"，并停止轮询 —— 不然会每 0.8 秒弹一次错。
 
 ## 为什么这样分层
 
 - `models.py` 管"数据库里怎么存"，`schemas.py` 管"接口上怎么传"。两者分开，改表结构不会直接破坏接口契约
 - `runner.py` 是纯函数：不碰数据库、不依赖 FastAPI，可以脱离整个项目单独测（文件末尾有自测入口）
+- `tasks.py` 单独一层：它是"后台任务"这件事的实现，不放在 router 里 —— router 只负责派活和查进度，两边职责清楚
 - `routers/` 按业务域拆文件，加功能只是新增文件，不动老代码
 - `get_db` 用依赖注入，每个请求独立 Session，请求结束自动关闭，不会连接泄漏
 - 前端单文件不拆模块，是因为本机没有 Node，且现阶段目标是"打通链路"而不是"学构建工具"
+
+

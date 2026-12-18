@@ -35,7 +35,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, engine
-from .routers import auth, cases, environments, projects
+from .routers import auth, cases, environments, projects, runs
 from .routers.auth import ensure_default_admin
 
 # 前端静态文件目录。
@@ -150,6 +150,9 @@ app.include_router(auth.router)
 app.include_router(projects.router)
 app.include_router(cases.router)
 app.include_router(environments.router)
+# 批量执行的进度查询。放在最后不影响什么，但概念上它属于"任务"这一组，
+# 和项目/用例/环境并列。
+app.include_router(runs.router)
 
 # ========== 前端页面 ==========
 # mount 把 /static 前缀下的请求交给静态文件服务处理，

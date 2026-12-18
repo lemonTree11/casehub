@@ -401,6 +401,18 @@
   .stat .v.red { color: var(--red); }
   .stat .v.blue { color: var(--blue); }
 
+  /* ---------- 批量执行进度卡片（异步轮询时显示） ---------- */
+  /* 布局：左边两行文字（标题 + 当前用例），右边是"已完成/总数"大数字。
+     align-items: flex-start 让两边顶部对齐 —— 文字换行时数字不会被拉下去。 */
+  .run-progress-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+  .run-progress-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+  .run-progress-sub { font-size: 12px; }
+  /* tabular-nums：数字等宽，轮询刷新时 3/10 变成 10/10 不会左右抖动 */
+  .run-progress-num { font-size: 20px; font-weight: 700; color: var(--blue); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .run-progress-stats { display: flex; gap: 18px; margin-top: 10px; font-size: 12px; }
+  .run-progress-stats .green { color: var(--green); }
+  .run-progress-stats .red { color: var(--red); }
+
   /* 通过率进度条：外层灰底，内层 <i> 用宽度表示百分比 */
   .rate-bar { height: 8px; border-radius: 4px; background: #eef1f6; overflow: hidden; margin-top: 8px; }
   .rate-bar i { display: block; height: 100%; background: var(--green); }
@@ -1009,51 +1021,88 @@
             </button>
           </div>
 
-          <!-- runSummary 为 null 时不渲染（说明还没跑过），跑完才有内容 -->
-          <template v-if="runSummary">
-            <!-- 四张汇总卡 -->
-            <div class="stat-grid">
-              <div class="stat"><div class="k">总数</div><div class="v">{{ runSummary.total }}</div></div>
-              <div class="stat"><div class="k">通过</div><div class="v green">{{ runSummary.passed }}</div></div>
-              <div class="stat"><div class="k">失败</div><div class="v red">{{ runSummary.failed }}</div></div>
-              <div class="stat"><div class="k">总耗时</div><div class="v blue">{{ runSummary.duration_ms }}<span style="font-size:13px"> ms</span></div></div>
+          <!--
+            批量执行区。改成异步后，这块分三种形态：
+              ① 正在跑（status = pending / running）→ 进度卡片：进度条 + 当前在跑哪条 + 实时通过/失败
+              ② 任务崩了（status = failed）→ 只显示错误，不显示汇总（那些数字没有意义）
+              ③ 跑完了（status = finished）→ 四张汇总卡 + 明细表
+
+            runTask 为 null 时不渲染（说明还没点过"运行全部"）。
+            注意：这里不再等接口"一次性返回全部结果"，所有内容都来自轮询回来的快照。
+          -->
+          <template v-if="runTask">
+            <!-- ① 进行中 -->
+            <div class="card" v-if="isRunning">
+              <div class="run-progress-head">
+                <div>
+                  <div class="run-progress-title">
+                    {{ runTask.status === 'pending' ? '已提交，等待开始…' : '正在执行' }}
+                  </div>
+                  <div class="muted run-progress-sub">
+                    {{ runTask.current_case_title ? '当前：' + runTask.current_case_title : '准备中…' }}
+                  </div>
+                </div>
+                <div class="run-progress-num">{{ runTask.done }} / {{ runTask.total }}</div>
+              </div>
+              <div class="rate-bar"><i :style="{ width: runPercent + '%' }"></i></div>
+              <div class="run-progress-stats">
+                <span class="green">通过 {{ runTask.passed }}</span>
+                <span class="red">失败 {{ runTask.failed }}</span>
+              </div>
             </div>
 
-            <!-- 每条用例的执行明细 -->
-            <div class="card">
-              <h3>执行明细</h3>
-              <table>
-                <thead>
-                  <tr>
-                    <th style="width:60px">用例</th>
-                    <th>标题</th>
-                    <th style="width:70px">结果</th>
-                    <th style="width:80px">状态码</th>
-                    <th style="width:80px">耗时</th>
-                    <th>说明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="r in runSummary.results" :key="r.case_id">
-                    <td class="muted">{{ r.case_id }}</td>
-                    <td>{{ r.title }}</td>
-                    <td>
-                      <span class="badge" :class="r.passed ? 'b-pass' : 'b-fail'">
-                        {{ r.passed ? '通过' : '失败' }}
-                      </span>
-                    </td>
-                    <!--
-                      actual_status === null 的情况：网络层直接失败（连不上、超时），
-                      请求根本没到对方服务器，自然没有状态码。这时显示一个破折号占位，
-                      比直接显示 "null" 或空白更清楚。
-                    -->
-                    <td>{{ r.actual_status === null ? '—' : r.actual_status }}</td>
-                    <td>{{ r.elapsed_ms }} ms</td>
-                    <td class="muted" style="font-size:12px">{{ r.reason }}</td>
-                  </tr>
-                </tbody>
-              </table>
+            <!-- ② 任务级失败 -->
+            <div class="card" v-else-if="runTask.status === 'failed'">
+              <h3>执行中断</h3>
+              <p class="muted" style="font-size:13px">{{ runTask.error || '任务异常结束' }}</p>
             </div>
+
+            <!-- ③ 跑完了 -->
+            <template v-else>
+              <!-- 四张汇总卡 -->
+              <div class="stat-grid">
+                <div class="stat"><div class="k">总数</div><div class="v">{{ runTask.total }}</div></div>
+                <div class="stat"><div class="k">通过</div><div class="v green">{{ runTask.passed }}</div></div>
+                <div class="stat"><div class="k">失败</div><div class="v red">{{ runTask.failed }}</div></div>
+                <div class="stat"><div class="k">总耗时</div><div class="v blue">{{ runTask.duration_ms }}<span style="font-size:13px"> ms</span></div></div>
+              </div>
+
+              <!-- 每条用例的执行明细（来自轮询快照里的 results，不需要额外请求） -->
+              <div class="card">
+                <h3>执行明细</h3>
+                <table>
+                  <thead>
+                    <tr>
+                      <th style="width:60px">用例</th>
+                      <th>标题</th>
+                      <th style="width:70px">结果</th>
+                      <th style="width:80px">状态码</th>
+                      <th style="width:80px">耗时</th>
+                      <th>说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="r in runTask.results" :key="r.case_id">
+                      <td class="muted">{{ r.case_id }}</td>
+                      <td>{{ r.title }}</td>
+                      <td>
+                        <span class="badge" :class="r.passed ? 'b-pass' : 'b-fail'">
+                          {{ r.passed ? '通过' : '失败' }}
+                        </span>
+                      </td>
+                      <!--
+                        actual_status === null 的情况：网络层直接失败（连不上、超时），
+                        请求根本没到对方服务器，自然没有状态码。这时显示一个破折号占位，
+                        比直接显示 "null" 或空白更清楚。
+                      -->
+                      <td>{{ r.actual_status === null ? '—' : r.actual_status }}</td>
+                      <td>{{ r.elapsed_ms }} ms</td>
+                      <td class="muted" style="font-size:12px">{{ r.reason }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
           </template>
         </template>
       </template>
@@ -1256,7 +1305,18 @@ createApp({
       // 单条执行的结果，按用例 id 存：{ 1: {passed, elapsed_ms, reason...}, 2: ... }
       // 存在前端而不是从后端读，所以刷新页面会清空，这是它的设计边界。
       lastResults: {},
-      runSummary: null,    // 批量执行的汇总，结构对应后端的 RunSummary
+      /*
+        批量执行的"当前任务快照"，结构对应后端的 RunStatus：
+          { run_id, status, total, done, passed, failed,
+            current_case_title, error, duration_ms, started_at, finished_at, results }
+
+        它不是"最终结果"，而是"最近一次轮询拿到的状态" —— 每 0.8 秒被整体替换一次。
+        跑完之前 results 是半截的，跑完才等于 total 条。
+      */
+      runTask: null,
+      // 轮询用的定时器句柄。切换项目 / 重新跑 / 页面卸载时要 clearTimeout，
+      // 否则上一轮的轮询会继续跑，把新项目的界面刷成旧任务的数据。
+      runPollTimer: null,
       stats: null          // 项目统计，结构对应后端的 ProjectStats
     };
   },
@@ -1303,6 +1363,30 @@ createApp({
     // 注意 !! 把字符串转成布尔：空字符串是 falsy，有内容就是 true。
     hasCasesFilter() {
       return !!(this.casesKeyword.trim() || this.casesPriority);
+    },
+
+    /*
+      任务是否还在进行中。
+      只有 pending / running 算"进行中"，finished / failed 都不算 ——
+      这个判断决定了界面显示"进度条"还是"结果汇总"，也决定了
+      切 Tab 时敢不敢把 runTask 清掉（跑着的时候不能清）。
+    */
+    isRunning() {
+      const t = this.runTask;
+      return !!t && (t.status === 'pending' || t.status === 'running');
+    },
+
+    /*
+      进度条宽度（百分比）。
+      total 为 0（空项目）时直接给 100 —— 否则 0/0 算出 NaN，
+      宽度会变成 "NaN%"，进度条直接消失。
+      Math.min 兜一层：万一某个瞬间 done 短暂超过 total（理论上不该有），
+      也不让进度条撑出卡片边框。
+    */
+    runPercent() {
+      const t = this.runTask;
+      if (!t || !t.total) return 100;
+      return Math.min(100, Math.round((t.done / t.total) * 100));
     }
   },
 
@@ -1362,7 +1446,13 @@ createApp({
         if (data && data.detail) {
           msg = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail);
         }
-        throw new Error(msg);
+        // 把状态码挂在 Error 对象上，方便调用方按状态码分流。
+        // 典型场景：轮询任务进度时，404 要提示"任务已失效"，401 则不用管
+        // （handleUnauthorized 已经把人送回登录页了）。
+        // 只靠 message 文本去猜状态码很脆，一个字符改动就失效。
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
       }
       return data;
     },
@@ -1490,7 +1580,8 @@ createApp({
       this.casesKeyword = '';
       this.casesPriority = '';
       this.lastResults = {};
-      this.runSummary = null;
+      this.stopRunPolling();   // 退出登录时把还在跑的轮询停掉，否则会一直打 401
+      this.runTask = null;
       this.stats = null;
     },
 
@@ -1628,7 +1719,10 @@ createApp({
        这两个都是"上一个项目"的结果，留着会让人误以为属于新项目。 */
     async selectProject(id) {
       this.currentProjectId = id;
-      this.runSummary = null;
+      // 上一个项目的任务快照不能再显示在这个项目下，
+      // 同时把还在跑的轮询停掉（否则它会继续把旧项目的数据写进 runTask）
+      this.stopRunPolling();
+      this.runTask = null;
       this.stats = null;
       // 切项目要清空筛选条件，否则会出现"新项目的列表是空的"：
       //   在项目A 里搜了"登录"，切到项目B 时条件还留着，
@@ -1647,12 +1741,14 @@ createApp({
     },
 
     /* 切换 Tab。
-       进入"执行"页时清掉上次的汇总（避免看到旧结果）；
+       进入"执行"页时清掉上次的结果；
        进入"统计"页时实时拉一次数据（统计会随执行变化，不能只靠缓存）。 */
     async switchTab(tab) {
       this.tab = tab;
-      if (tab === 'run') {
-        this.runSummary = null;
+      if (tab === 'run' && !this.isRunning) {
+        // 只在"没有任务在跑"时清空。正在跑的时候清掉，
+        // 用户切回来会看到一个空页面，以为任务丢了 —— 实际上后台还在跑。
+        this.runTask = null;
       }
       if (tab === 'stats') {
         await this.loadStats();
@@ -1826,35 +1922,134 @@ createApp({
     },
 
     /* ================================================================
-       批量执行整个项目
+       批量执行整个项目（异步：先派活，再轮询进度）
        ----------------------------------------------------------------
-       这个接口是同步串行的：后端要一条一条跑完才返回，中间页面会一直转。
-       所以按钮文案要变成"执行中…"，让用户知道不是卡死了。
-       用例很多时这里会等比较久 —— 这是当前版本的已知边界，
-       以后改成"后台任务 + 轮询进度"才能根治。
+       改造前：这一条 await 会一直挂到后端把所有用例跑完才返回。
+               用例多的时候页面干转几十秒，甚至撞上网关/浏览器的超时，
+               用户看到"点了没反应"，实际后端还在跑。
+
+       改造后分两步：
+         ① POST /api/projects/{id}/run  → 后端只登记任务，立刻返回 202 + run_id
+         ② 每 0.8 秒 GET /api/runs/{run_id} → 拿进度快照，直到 finished / failed
+
+       【为什么先手动拼一个初始快照】
+         POST 返回后到第一次轮询回来之间大约有 0.8 秒空窗。
+         如果这段时间界面还是空白，用户会以为"没点上"再点一次 —— 又发起一个任务。
+         先用回执拼出 0/12 的进度条，配合按钮变"执行中…"，操作感就完整了。
+
+       【为什么用 setTimeout 递归，而不是 setInterval】
+         setInterval 不管上一次请求回没回来，到点就再发一次。
+         网络一慢请求就会堆积，然后一股脑返回，界面乱跳。
+         递归 setTimeout 是"上一次回来了，再等 0.8 秒发下一次"，天然不会叠加。
        ================================================================ */
     async runProject() {
       if (!this.currentProjectId) return;
+
       this.busy = true;
-      this.runSummary = null;   // 先清空，避免新旧结果混在一起看
+      this.stopRunPolling();   // 防御：万一上一轮还没停，先清掉
+      this.runTask = null;     // 先清空，避免新旧结果混在一起看
+
       try {
         let url = '/api/projects/' + this.currentProjectId + '/run';
         if (this.currentEnvId !== null) url += '?env_id=' + this.currentEnvId;
 
-        this.runSummary = await this.api(url, { method: 'POST' });
+        // ① 派活。返回 { run_id, status: 'pending', total }，通常几十毫秒
+        const created = await this.api(url, { method: 'POST' });
 
-        // 把批量结果回填到用例列表的"最近执行"列，
-        // 这样切回用例 Tab 时也能看到刚刚跑出来的状态
-        for (const r of this.runSummary.results) {
-          this.lastResults[r.case_id] = r;
+        this.runTask = {
+          run_id: created.run_id,
+          project_id: this.currentProjectId,
+          status: created.status,
+          total: created.total,
+          done: 0,
+          passed: 0,
+          failed: 0,
+          current_case_title: null,
+          error: null,
+          duration_ms: null,
+          results: []
+        };
+
+        // ② 轮询到结束。空项目（total=0）也能走完 —— 后台会立刻把任务置成 finished。
+        await this.pollRun(created.run_id);
+      } catch (e) {
+        // 走到这里说明"派活"就失败了（404 项目不存在、401 掉登录、网络断）
+        this.busy = false;
+        this.notify('批量执行失败：' + e.message, true);
+      }
+    },
+
+    /* 停掉轮询。所有"离开当前上下文"的动作（切项目、退出登录、页面卸载）都要调 */
+    stopRunPolling() {
+      if (this.runPollTimer) {
+        clearTimeout(this.runPollTimer);
+        this.runPollTimer = null;
+      }
+    },
+
+    /* 轮询任务进度，直到 finished / failed。自我调度，外部不要循环调用它 */
+    async pollRun(runId) {
+      const tick = async () => {
+        this.runPollTimer = null;
+
+        let snap;
+        try {
+          snap = await this.api('/api/runs/' + runId);
+        } catch (e) {
+          /*
+            任务状态存在后端的进程内存里，服务一重启就全没了。
+            这时轮询会拿到 404 —— 必须**停下来**并说清楚，
+            否则会每 0.8 秒弹一次错，变成一个关不掉的报错机器。
+
+            401 不在这里提示：api() 已经调 handleUnauthorized 把人送回登录页了，
+            再弹一句"任务失效"只会让人困惑。
+          */
+          this.busy = false;
+          if (e.status === 401) return;
+          if (e.status === 404) {
+            this.notify('任务已失效（后端可能重启过），请重新执行', true);
+          } else {
+            this.notify('查询进度失败：' + e.message, true);
+          }
+          return;
         }
 
-        this.notify('执行完成：通过 ' + this.runSummary.passed + ' / ' + this.runSummary.total);
-      } catch (e) {
-        this.notify('批量执行失败：' + e.message, true);
-      } finally {
-        this.busy = false;
+        this.runTask = snap;   // 整体替换，Vue 会自动重绘进度条
+
+        if (snap.status === 'finished' || snap.status === 'failed') {
+          this.busy = false;
+          await this.afterRunFinished(snap);
+          return;
+        }
+
+        // 还没完，0.8 秒后再问。这个间隔是折中：
+        //   太快（0.1 秒）会把后端和日志打满
+        //   太慢（3 秒）进度条一顿一顿的，看着像卡住
+        this.runPollTimer = setTimeout(tick, 800);
+      };
+
+      await tick();
+    },
+
+    /* 一次批量执行结束后的收尾：回填列表、播报结果、刷新统计 */
+    async afterRunFinished(snap) {
+      if (snap.status === 'failed') {
+        // 任务级失败：比如数据库被锁。这不是"用例挂了"，要分开说
+        this.notify('任务中断：' + (snap.error || '未知错误'), true);
+        return;
       }
+
+      // 把每条结果回填到用例列表的"最近执行"列，
+      // 这样切回用例 Tab 时也能看到刚刚跑出来的状态
+      for (const r of snap.results) {
+        this.lastResults[r.case_id] = r;
+      }
+
+      // 有失败就标红提示，全通过就是普通提示
+      this.notify('执行完成：通过 ' + snap.passed + ' / ' + snap.total, snap.failed > 0);
+
+      // 统计页的数字会变，如果用户正停在那儿就刷一下
+      if (this.tab === 'stats') await this.loadStats();
     }
   },
 
@@ -1870,6 +2065,17 @@ createApp({
     if (this.token) {
       this.afterLogin();
     }
+  },
+
+  /*
+  ------------------------------------------------------------------
+  beforeUnmount：组件销毁前执行。
+    这里只干一件事：把轮询定时器停掉。
+    不停的话，用户关掉页面/刷新时那个 setTimeout 还挂着，
+    下一次触发会去请求一个已经没人看的接口（还容易在控制台刷 401）。
+  ------------------------------------------------------------------ */
+  beforeUnmount() {
+    this.stopRunPolling();
   }
 
 }).mount('#app');   // 把实例挂到 id="app" 的元素上，Vue 开始接管里面的模板

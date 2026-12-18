@@ -19,7 +19,7 @@
 
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
 # select：SQLAlchemy 2.0 的查询构造器，写法是 select(模型).where(条件)
 from sqlalchemy import case, func, select
@@ -27,6 +27,7 @@ from sqlalchemy import case, func, select
 # Session：会话类型，只用来做类型标注，方便 IDE 提示
 from sqlalchemy.orm import Session
 
+from .. import tasks
 from ..database import get_db
 from ..models import Case, Environment, Execution, Project
 from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
@@ -37,6 +38,7 @@ from ..schemas import (
     ProjectStats,
     ProjectUpdate,
     RunCaseResult,
+    RunCreated,
     RunSummary,
     TrendPoint,
 )
@@ -190,26 +192,51 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
     db.commit()
 
 
-# ========== 6. 批量执行 ==========
+# ========== 6. 批量执行（异步，202 Accepted）==========
 # 路径比 /api/projects/{project_id} 多一段，按路径段数匹配，不冲突。
 #
-# 注意：这是同步串行执行 —— 请求进来后，这个工作线程一条一条跑完才返回。
-# 10 条用例、每条 1 秒，响应就要等 10 秒；被测服务慢的话更久。
-# 开发期够用；要做几百条的大批量，得改成后台任务 + 轮询进度（后面阶段再说）。
-@router.post("/{project_id}/run", response_model=RunSummary, summary="批量执行项目下所有用例")
+# 【为什么改成了异步】
+#   以前是同步串行：请求进来，这个工作线程一条一条跑完才返回。
+#   10 条用例、每条 1 秒就要转 10 秒圈；100 条会直接撞上浏览器超时，
+#   用户以为"点了没反应"，实际上服务端还在跑，还占着这个连接。
+#
+#   现在拆成两步：
+#       POST 本接口  → 只查一下有几条用例，登记任务，立刻返回 run_id（毫秒级）
+#       GET /api/runs/{run_id} → 前端拿 run_id 反复问进度
+#   真正跑用例的是 app/tasks.py 里的 run_batch，在响应发出之后才启动。
+#
+# 【为什么状态码是 202 而不是 200】
+#   202 Accepted 的语义就是"我收下了，但还没做完"。
+#   用 200 会让人误以为"已经跑完了"，用 201 又会被理解成"创建了一个执行记录"。
+#   这是 HTTP 语义里少见的、几乎专为异步任务准备的状态码。
+@router.post(
+    "/{project_id}/run",
+    response_model=RunCreated,
+    status_code=202,
+    summary="批量执行项目下所有用例（异步，返回 run_id）",
+)
 def run_project(
     project_id: int,
+    background: BackgroundTasks,
     env_id: int | None = Query(None, description="执行环境 id，不传则使用默认环境"),
     db: Session = Depends(get_db),
 ):
     """
-    把项目下的用例全跑一遍，返回汇总 + 每条明细。
+    把项目下的用例全跑一遍 —— 但**这次只负责"派活"，不负责"干完"**。
 
-    三个设计取舍：
-        1. 用例为空时返回 total=0，而不是报错 —— "跑一个空项目"本身是合法操作
-        2. 所有执行记录最后一次性 commit，而不是每条都 commit ——
-           10 条变 1 次写盘，事务开销小得多
-        3. 结果按用例 id 升序 —— 和创建顺序一致，方便对照
+    返回的 run_id 是唯一凭证，前端拿它去 /api/runs/{run_id} 查进度。
+
+    【几个仍然在请求里做的事】
+        1. 项目存在吗？不存在直接 404 —— 别登记一个注定失败的任务
+        2. 环境存在吗？不存在也 404，理由同上
+        3. 用例 id 列表在这里一次性查出来，交给后台
+           为什么不在后台再查："有哪些用例"这个集合应该在你点按钮的那一刻确定下来。
+           否则你点了"运行全部"，跑到一半又新建了一条用例，它会莫名其妙也被跑掉，
+           而进度条的分母还是老数字，最后 done 会超过 total。
+
+    【用例为空呢】
+        照样登记一个 total=0 的任务，后台瞬间跑完，状态直接 finished。
+        比"空项目报错"更自然：跑一个空项目本来就是个合法操作。
     """
     project = db.get(Project, project_id)
     if not project:
@@ -218,6 +245,9 @@ def run_project(
     cases = db.scalars(
         select(Case).where(Case.project_id == project_id).order_by(Case.id)
     ).all()
+    # 只把 id 传下去：后台执行时会按 id 重新取最新的用例内容，
+    # 避免"排队期间用例被改过、跑的还是旧版本"这种更难解释的情况
+    case_ids = [c.id for c in cases]
 
     # ---- 决定环境（和不传 env_id 的单条执行是同一套规则）----
     environment: Environment | None = None
@@ -230,62 +260,19 @@ def run_project(
             select(Environment).where(Environment.is_default.is_(True))
         )
 
-    base_url = environment.base_url if environment else None
-    common_headers = environment.headers if environment else None
-
-    started = time.perf_counter()
-    results: list[RunCaseResult] = []
-
-    for case in cases:
-        # 单条执行器只管"发请求 + 判断"，落库在这一层统一做
-        outcome = run_case(case, base_url=base_url, common_headers=common_headers)
-
-        db.add(
-            Execution(
-                case_id=case.id,
-                env_id=environment.id if environment else None,
-                env_name=environment.name if environment else "",
-                passed=outcome["passed"],
-                reason=outcome["reason"],
-                expected_status=outcome["expected_status"],
-                actual_status=outcome["actual_status"],
-                elapsed_ms=outcome["elapsed_ms"],
-                response_body=outcome["response_body"],
-                error=outcome["error"],
-            )
-        )
-
-        results.append(
-            RunCaseResult(
-                case_id=case.id,
-                title=case.title,
-                passed=outcome["passed"],
-                actual_status=outcome["actual_status"],
-                elapsed_ms=outcome["elapsed_ms"],
-                error=outcome["error"],
-                reason=outcome["reason"],
-            )
-        )
-
-    # 所有执行记录一次性提交。
-    # run_case 保证不抛异常，所以正常情况下这里一定完整写完；
-    # 万一中间出意外，整个事务回滚 —— 宁可一条不记，也不要只记一半，
-    # 否则历史里的"通过率"就失真了。
-    db.commit()
-
-    duration_ms = int((time.perf_counter() - started) * 1000)
-    passed_count = sum(1 for r in results if r.passed)
-
-    return RunSummary(
+    task = tasks.create_task(
         project_id=project_id,
+        total=len(case_ids),
         env_id=environment.id if environment else None,
         env_name=environment.name if environment else "",
-        total=len(results),
-        passed=passed_count,
-        failed=len(results) - passed_count,
-        duration_ms=duration_ms,
-        results=results,
     )
+
+    # add_task 只是"登记一下，等响应发出去再执行"。
+    # 对同步函数，Starlette 会把它丢到线程池里跑，不会卡住事件循环；
+    # 所以这个接口返回之后，请求线程立刻空出来接下一个请求。
+    background.add_task(tasks.run_batch, task.run_id, case_ids)
+
+    return RunCreated(run_id=task.run_id, status=task.status, total=task.total)
 
 
 # ========== 7. 项目统计 ==========

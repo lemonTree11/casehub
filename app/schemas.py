@@ -294,6 +294,68 @@ class RunSummary(BaseModel):
 
 
 # ============================================================
+# 异步批量执行：任务的"创建回执"和"进度快照"
+# ============================================================
+# 这两个模型和上面的 RunSummary 不是一回事，别混：
+#   RunSummary  —— 同步时代"跑完之后的全部结果"，一次给全
+#   RunCreated  —— 任务刚登记时返回的凭证，只有 id 和总数
+#   RunStatus   —— 轮询时每次返回的进度快照，会变很多次
+class RunCreated(BaseModel):
+    """
+    提交批量执行后立刻返回的东西。
+
+    【为什么只回这么点】
+        异步的意义就是"不等"。这时候一条用例都还没跑，
+        passed / failed 必然是 0，返回它们只会让人误以为"跑完了 0 条"。
+        真正有用的信息只有 run_id —— 拿着它去查进度。
+    """
+
+    run_id: str
+    status: str          # 刚创建时固定是 "pending"
+    total: int           # 一共要跑多少条（登记时定死，之后不会变）
+
+
+class RunStatus(BaseModel):
+    """
+    任务进度快照。前端每 0.8 秒拉一次，直到 status 变成 finished 或 failed。
+
+    【字段为什么这么设计】
+        done / total   —— 进度条的分子分母
+        passed / failed —— 实时战果，跑的过程中就能看到"已经挂了两条"
+        current_case_title —— 正在跑哪条，让等待有具体内容
+        error          —— 只在"任务本身炸了"时有值（用例失败不算）
+        duration_ms    —— 只在 finished 之后有值
+
+    status 的四个取值：
+        pending   刚登记，还没开始（通常只在第一次轮询时看到）
+        running   正在跑
+        finished  跑完了（**不代表全过**，看 passed / failed）
+        failed    任务崩了，看 error
+    """
+
+    run_id: str
+    project_id: int
+    status: str
+    total: int
+    done: int
+    passed: int
+    failed: int
+    env_id: int | None
+    env_name: str
+    current_case_title: str | None
+    error: str | None
+    duration_ms: int | None
+    started_at: datetime | None
+    finished_at: datetime | None
+
+    # 已跑完的用例明细，按执行顺序追加。
+    # 有它，前端跑完之后不用再对每条用例单独发一次"查最近执行"的请求 ——
+    # 一次轮询就能把结果表整个拿回来。
+    # 跑的过程中它就是"到目前为止跑完的那些"，长度等于 done。
+    results: list[RunCaseResult] = []
+
+
+# ============================================================
 # 项目统计
 # ============================================================
 class TrendPoint(BaseModel):
