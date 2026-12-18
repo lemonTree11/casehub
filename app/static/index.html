@@ -581,24 +581,41 @@
 
       <div class="login-field">
         <label>用户名</label>
-        <input v-model.trim="loginForm.username" autocomplete="username"
-               :disabled="loginBusy" placeholder="admin" />
+        <!--
+          ref="loginUser" —— 给这个 input 起个引用名，后面 doLogin 里用
+            this.$refs.loginUser.value 直接读 DOM 里的真实值。
+          @keydown.enter.prevent —— 显式监听回车。
+            为什么不靠浏览器的"隐式提交"：表单里有多个输入框时，
+            浏览器只在"存在一个可用的提交按钮"时才把回转换算成提交。
+            按钮一旦是 disabled 状态，回车就被静默丢弃 —— 用户完全看不到反应。
+            所以这里自己接管，不把成败交给浏览器的判定。
+            .prevent 阻止默认行为，避免和 form 的 submit 触发两次。
+        -->
+        <input ref="loginUser" v-model.trim="loginForm.username"
+               autocomplete="username" :disabled="loginBusy"
+               @keydown.enter.prevent="doLogin"
+               @input="loginError = ''"
+               placeholder="admin" />
       </div>
 
       <div class="login-field">
         <label>密码</label>
-        <input type="password" v-model="loginForm.password" autocomplete="current-password"
-               :disabled="loginBusy" placeholder="请输入密码" />
+        <input ref="loginPass" type="password" v-model="loginForm.password"
+               autocomplete="current-password" :disabled="loginBusy"
+               @keydown.enter.prevent="doLogin"
+               @input="loginError = ''"
+               placeholder="请输入密码" />
       </div>
 
       <!--
-        禁用的两个条件：
-          1. loginBusy —— 正在请求，防止连点发出两次登录
-          2. 用户名或密码为空 —— 空着点也没意义，还白白浪费一次请求
-        :disabled="a || b || c" 里任何一项为真就禁用。
+        只在"正在请求"时禁用。
+        【为什么不再按"空值"禁用】之前写成 disabled 到用户名密码都非空为止，
+        结果撞上一个很隐蔽的坑：浏览器密码管理器的自动填充有时只改 DOM、
+        **不派发 input 事件**，Vue 的 v-model 收不到，data 里还是空字符串。
+        用户眼里的输入框明明填满了，按钮却是灰的，回车也没反应 —— 看起来就是"坏了"。
+        现在改成：按钮永远可点，缺什么由 doLogin 自己提示，用户至少能看到原因。
       -->
-      <button type="submit"
-              :disabled="loginBusy || !loginForm.username || !loginForm.password">
+      <button type="submit" :disabled="loginBusy">
         {{ loginBusy ? '登录中…' : '登录' }}
       </button>
     </form>
@@ -1360,7 +1377,29 @@ createApp({
 
     /* 提交登录表单。不经过 api()，理由见 api() 里 401 分支的注释。 */
     async doLogin() {
-      if (this.loginBusy) return;      // 双保险：按钮虽然禁用了，回车也可能触发
+      if (this.loginBusy) return;      // 防重入：按钮虽然禁用了，回车也可能触发
+
+      /* ---- 自动填充兜底 ----
+         某些密码管理器（以及浏览器的"保存密码"自动填充）只修改 DOM 的 value，
+         不派发 input / change 事件，于是 v-model 里的数据一直是空的。
+         表现：页面上明明显示着账号密码，代码里 this.loginForm 却是空字符串。
+         这里在提交时直接从 DOM 读一次真实值，v-model 有值就用 v-model，
+         没有才用 DOM 的值 —— 只兜底，不覆盖用户输入。 */
+      if (this.$refs.loginUser) {
+        this.loginForm.username =
+          this.loginForm.username || this.$refs.loginUser.value.trim();
+      }
+      if (this.$refs.loginPass) {
+        this.loginForm.password =
+          this.loginForm.password || this.$refs.loginPass.value;
+      }
+
+      // 缺项在提交时提示，而不是靠按钮变灰让用户去猜
+      if (!this.loginForm.username || !this.loginForm.password) {
+        this.loginError = '请输入用户名和密码';
+        return;
+      }
+
       this.loginBusy = true;
       this.loginError = '';
 
