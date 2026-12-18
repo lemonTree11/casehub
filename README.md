@@ -413,6 +413,11 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 建议一次只引入一个变量 —— 先让 Linux 单跑绿了再加系统，红了才好定位是代码问题还是系统差异。
 
+**加 MySQL job 时踩的两个坑**
+
+1. **`services.options` 只能写 docker 参数，不能写容器里 mysqld 的参数**。一开始写了 `--default-authentication-plugin=mysql_native_password`，job 在 `Initialize containers` 就挂，报 `Exit code 125` —— 因为这串东西会被原样拼到 `docker create` 的命令行里、位置在镜像名之前，docker 把它当成自己的参数，不认识就直接退出。Actions 的 service 也不支持自定义 `command`，所以容器内 mysqld 的启动参数根本没法传。
+2. **MySQL 8 默认认证插件是 `caching_sha2_password`，PyMySQL 用它需要 `cryptography`**。本机 `my.ini` 配的是老式 `mysql_native_password`，所以本地不加也能连；到 CI（官方镜像、默认插件）第一连就报 `cryptography is required for sha256_password or caching_sha2_password auth methods`。解法不是去改容器，而是把 `cryptography` 加进 `requirements.txt` —— 顺带更接近真实环境，现实里的 MySQL 8 默认就是这个插件。
+
 | 文件 | 条数 | 重点守的东西 |
 |---|---|---|
 | `test_health.py` | 4 | 服务活着、页面能打开、**测试库确实是隔离的** |
