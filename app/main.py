@@ -43,16 +43,60 @@ from .routers.auth import ensure_default_admin
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # ========== 1. 建表 ==========
-# create_all 会读取 Base.metadata 里登记的所有表（Project、Case），
+# create_all 会读取 Base.metadata 里登记的所有表（Project、Case……），
 # 对每张表执行 CREATE TABLE IF NOT EXISTS。
 #
 # 关键点：它只建"不存在的表"，已存在的表不会动，更不会删数据。
-# 所以可以放心每次启动都跑一次。
+# 所以可以放心每次启动都跑一次 —— 新环境 clone 下来直接启动就有表。
 #
-# 局限：它不会改已有表的结构（比如给 cases 加一列，重启后这列不会自动出现）。
-# 后面第 2 阶段加 executions 表时它是新建表，没问题；
-# 但如果是给旧表加字段，就要用 Alembic 做迁移，或者删库重建（开发期最简单）。
+# 【它和 Alembic 的分工】
+#   create_all  —— 负责"从零把空库建出来"，保证项目能一键跑起来
+#   Alembic     —— 负责"已有库的结构怎么演进"（加列、改类型、加索引）
+#   两者不冲突的关键在下面那段 stamp 逻辑：create_all 建完表之后，
+#   立刻在这张库上记一条"已是最新版本"，否则以后执行 alembic upgrade
+#   会试图重建这些已存在的表，直接报 "table already exists"。
 Base.metadata.create_all(bind=engine)
+
+
+# ========== 1.1 让新建的库带上迁移版本记录 ==========
+def _stamp_alembic_head_if_new() -> None:
+    """
+    如果这张库还没有任何迁移版本记录，就把它标记为"最新版本"。
+
+    【为什么必须有这一步】
+        场景：新同事 clone 代码 → 直接启动 → create_all 建出五张表。
+        此时库里没有 alembic_version，Alembic 认为"一条迁移都没跑过"。
+        他以后一旦执行 alembic upgrade head，Alembic 会试图执行 baseline
+        里的 create_table，而表已经存在 → 直接失败，且报错信息很吓人。
+        所以在建完表之后补一条 stamp，把版本对齐。
+
+    【为什么不在启动时直接跑 alembic upgrade】
+        那样表结构就完全由迁移定义，"模型改了但忘了写迁移"会在启动时立刻暴露。
+        代价是：迁移脚本一旦有错，服务直接起不来，连排查页面都打不开。
+        现阶段选"先能跑起来"：create_all 建表 + 自动记版本。
+        等这套迁移用顺手了，再改成纯 upgrade 驱动。
+    """
+    # 延迟到这里才 import：alembic 只在启动时需要，
+    # 放在文件顶部会让每个 import app.main 的地方都拖上它
+    from alembic.config import Config as AlembicConfig
+    from alembic.runtime.migration import MigrationContext
+    from alembic import command
+
+    # 读当前版本。表不存在或没记录时返回 None（不会抛异常）
+    with engine.connect() as conn:
+        current = MigrationContext.configure(conn).get_current_revision()
+
+    if current is not None:
+        return      # 已经有版本记录（老库或已迁移过），什么都不做
+
+    project_root = Path(__file__).resolve().parents[1]
+    cfg = AlembicConfig(str(project_root / "alembic.ini"))
+    # 显式指定脚本目录，避免"从别的目录启动时找不到 migrations/"
+    cfg.set_main_option("script_location", str(project_root / "migrations"))
+    command.stamp(cfg, "head")
+
+
+_stamp_alembic_head_if_new()
 
 # ========== 1.5 保证有一个能登录的账号 ==========
 # 加了鉴权之后，users 表为空就等于"谁也进不去"。这里在启动时兜一层：

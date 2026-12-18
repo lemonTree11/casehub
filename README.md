@@ -14,7 +14,7 @@
 |---|---|
 | Python | 3.13.17（`D:\Python313`） |
 | 虚拟环境 | `D:\projects\casehub\.venv` |
-| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 / PyJWT 2.15 / bcrypt 5.1 |
+| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 / PyJWT 2.15 / bcrypt 5.1 / Alembic 1.20 |
 | 数据库 | SQLite，文件 `D:\projects\casehub\casehub.db`（测试跑在临时库上，不碰它） |
 | 前端 | Vue 3.5.13 全局构建版，本地存放，无 Node、无构建步骤 |
 
@@ -66,6 +66,10 @@ casehub/
 │   ├── test_stats.py        统计接口 14 条
 │   ├── test_runner_helpers.py  执行引擎的纯函数 19 条
 │   └── test_runner.py          执行引擎主流程 28 条
+├── migrations/              Alembic 迁移脚本（表结构的版本历史）
+│   ├── env.py               连哪个库、拿哪份结构比对（中文说明在这）
+│   └── versions/            每一次结构变更一个文件，按 revision 串成链
+├── alembic.ini              迁移的配置入口（纯 ASCII，原因见迁移章节）
 ├── pytest.ini
 ├── requirements.txt
 ├── README.md
@@ -192,10 +196,68 @@ token 签名有效不代表用户还有效。`get_current_user` 四步走：有�
 - 登录接口不经过 `api()`，否则"密码输错"会被当成"登录过期"，提示自相矛盾
 - 退出/失效时清空 `projects`/`cases` 等业务数据，避免换人登录时先闪一下上一个人的数据
 
+## 数据库迁移（Alembic）
+
+表结构不再靠手工 `ALTER TABLE`，改成版本化管理。
+
+```
+migrations/
+├── env.py                         连哪个库、拿哪份结构做比对（中文注释都在这）
+├── script.py.mako                 生成新迁移时的模板
+└── versions/
+    ├── 8de4372a3015_baseline_五张表.py          ← 第 0 版，五张表的全貌
+    └── 2357a4e03d9c_executions_env_name_补_sql_层默认值.py
+```
+
+### 常用命令
+
+```powershell
+cd D:\projects\casehub
+.\.venv\Scripts\python.exe -m alembic current               # 当前在哪个版本
+.\.venv\Scripts\python.exe -m alembic upgrade head          # 升到最新
+.\.venv\Scripts\python.exe -m alembic downgrade -1          # 退回上一版
+.\.venv\Scripts\python.exe -m alembic check                 # 模型和库是否一致
+.\.venv\Scripts\python.exe -m alembic history               # 版本链
+```
+
+### 改表结构的标准流程
+
+以"给 executions 加一个 user_id"为例：
+
+```powershell
+# 1. 改 app/models.py，加上字段
+# 2. 让 Alembic 对比自动生成脚本
+.\.venv\Scripts\python.exe -m alembic revision --autogenerate -m "executions 加 user_id"
+# 3. 打开 migrations/versions/ 下新生成的文件，人工检查一遍
+#    （autogenerate 不是全自动，删表/改类型这类操作必须过一眼）
+# 4. 应用
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
+**第 3 步不能省**。自动生成的脚本会给出"它认为"的差异，但判断不了"这个字段能不能丢"——比如给一个已有数据的表加 `NOT NULL` 且没有默认值的列，脚本会照写，执行时直接失败或填进垃圾值。
+
+### 新环境从零建库
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head   # 建出全部表
+```
+
+或者直接启动服务 —— `main.py` 会 `create_all` 建表，然后自动 `stamp` 一条"已是最新版本"，两条路都不会冲突。
+
+### 三个坑
+
+**alembic.ini 必须是纯 ASCII**
+Python 3.13 的 configparser 在中文 Windows 上按 GBK 读文件，任何中文注释都会让**所有** alembic 命令报 `UnicodeDecodeError: 'gbk' codec can't decode`，而且报错发生在"读配置"阶段，完全看不出跟中文有关。所以这个文件里只写英文，中文说明放 `migrations/env.py`。
+
+**env.py 必须 import models**
+不导入的话 `Base.metadata` 是空的，`--autogenerate` 会认为"数据库里五张表都是多余的"，生成一堆 `drop_table`。这是最吓人的新手坑。
+
+**SQLite 下关掉 compare_server_default**
+SQLite 没有完整的默认值反射，模型写 `server_default=""`、库里读回来是 `('')`，字面不等，于是 `alembic check` 永远报一条假的差异。所以 `env.py` 里按方言判断，SQLite 关掉这项比对，MySQL 保持开启。
+
 ## 数据结构
 
 **Project**：id、name（唯一）、description、created_at
-
 **Case**：project_id、title、description、method、url、headers(JSON 字符串)、body、expected_status、expected_body、priority(P0–P3)、created_at、updated_at
 
 **Execution**：case_id、env_id、env_name、passed、reason、expected_status、actual_status、elapsed_ms、response_body、error、executed_at
@@ -384,7 +446,8 @@ db.add(record); db.commit()
 
 ## 踩过的坑（都在代码注释里写明了）
 
-- `create_all` 只建不存在的表，**不会给已有表加列**。给 `executions` 加 `env_id/env_name` 时是用 SQLite `ALTER TABLE` 手工迁移的
+- `create_all` 只建不存在的表，**不会给已有表加列**。以前靠手工 `ALTER TABLE`（给 `executions` 加 `env_id/env_name` 那次就是这么干的，还留下了跟模型不一致的默认值），现在统一走 Alembic
+- 手工 `ALTER TABLE` 留下的 `DEFAULT ''` 和模型里的 `default=""` 不是一回事：前者是 SQL 层，后者只在 ORM 构造 INSERT 时生效。两边不一致时 `alembic check` 会一直报警
 - `python app\runner.py` 直接跑会报相对导入错误，必须 `-m app.runner`
 - 用系统 PATH 里的 `python` 找不到 httpx，依赖都在 `.venv`
 - 全局 `select { min-width: 260px }` 会把表单里的小下拉一起撑坏 —— 全局选择器影响面比想象的大
@@ -404,14 +467,15 @@ db.add(record); db.commit()
 - ✅ **用例搜索与筛选**：标题关键词（防抖 300ms）+ 优先级下拉，翻页时保留条件
 - ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
 - ✅ **登录鉴权**：JWT + bcrypt，三组业务路由全部受保护，前端登录页 + 自动续期校验
+- ✅ **Alembic 迁移**：表结构版本化，baseline + 自动生成，`alembic check` 保证模型和库一致
 
 待做（按建议顺序）：
 
-1. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）。**现在有四张表的结构改动都靠手工 ALTER，该上迁移了**
-2. 执行记录记 `user_id`，"谁跑的"这一栏现在是空的
-3. 执行改异步（后台任务 + 轮询进度），现在批量跑 100 条会让页面等很久
+1. **执行改异步**（后台任务 + 轮询进度）—— 批量跑 100 条时页面现在只能干等，这是当前最明显的体验短板
+2. **执行记录加 `user_id`** —— "谁跑的"这一栏现在是空的
+3. **换 MySQL** —— 代码已预留（`CASEHUB_DATABASE_URL` + 方言判断），本机 MySQL 8.0 已装好；建议先只切 URL 跑一遍测试查兼容性，不必搬数据
 4. 日志、`.env` 配置、Docker 打包
-5. 用户管理页（现在只有 admin 一个账号，加人得手动改库）
+5. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库
 
 ## 为什么这样分层
 

@@ -49,12 +49,20 @@ DATABASE_URL = os.environ.get("CASEHUB_DATABASE_URL", "sqlite:///./casehub.db")
 # create_engine 是"惰性"的：此刻并不会真的连库，
 # 等第一次执行 SQL 时才建立物理连接，之后复用（连接池）
 #
-# connect_args={"check_same_thread": False} 是 SQLite 专属参数，必须加：
-#   SQLite 默认禁止"同一个连接被多个线程使用"，
-#   而 FastAPI 处理请求是多线程的，不加这个会报
-#   "SQLite objects created in a thread can only be used in that same thread"
-# 换成 MySQL 时这个参数要删掉（MySQL 没这个限制）
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+# 【两种数据库的差异，用一个 if 吃掉】
+#   SQLite：必须传 connect_args={"check_same_thread": False}。
+#     它默认禁止"同一个连接被多个线程使用"，而 FastAPI 处理请求是多线程的，
+#     不加会报 "SQLite objects created in a thread can only be used in that same thread"
+#   MySQL：没有这个限制，硬传这个参数反而会让驱动报"不认识的参数"。
+#     它的问题是"连接放久了会被服务端掐掉"，所以改用 pool_pre_ping=True
+#     （取连接前先 ping 一下，断了自动重连）。
+#
+# 这样写成判断之后，将来真的换 MySQL 只改 CASEHUB_DATABASE_URL，
+# 这个文件一个字都不用动 —— 也就是原注释里承诺的"只改一行"。
+if DATABASE_URL.startswith("sqlite"):
+    engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+else:
+    engine = create_engine(DATABASE_URL, pool_pre_ping=True)
 
 # ========== 3. 会话工厂 ==========
 # SessionLocal 是一个"类"，调用它 SessionLocal() 才产出一个 Session 对象。

@@ -190,7 +190,18 @@ class Execution(Base):
     # env_id 允许空：没配环境、或用例写的是完整地址时，都是 NULL
     env_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # env_name 是冗余副本：环境事后被改名或删除，历史记录里仍能看到当时的名字
-    env_name: Mapped[str] = mapped_column(String(100), default="")
+    #
+    # default=""        —— Python 侧默认值：通过 ORM 插入且没给值时用它
+    # server_default="" —— SQL 层默认值（表定义里写 DEFAULT ''）
+    #
+    # 【为什么两个都要写】
+    #   这两者不是一回事。default 只在 SQLAlchemy 构造 INSERT 时生效，
+    #   绕过 ORM 直接写 SQL 时完全不参与；server_default 才是建表语句里的 DEFAULT。
+    #   这张表当初是手工 ALTER TABLE 加的 env_name 列，NOT NULL 必须有默认值才能
+    #   给已有行填上，于是库里有了 DEFAULT ''，而模型里只写了 default。
+    #   结果 alembic check 一直报"库比模型多一个默认值"，两边结构对不上。
+    #   补上 server_default 之后，模型、baseline 迁移、实际库三者才真正一致。
+    env_name: Mapped[str] = mapped_column(String(100), default="", server_default="")
 
     # ---- 结论 ----
     # Boolean 在 SQLite 里实际存 0/1，读出来自动转 True/False
