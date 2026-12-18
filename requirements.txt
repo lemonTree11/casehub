@@ -13,3 +13,9 @@ alembic==1.20.1
 # 不用编译、装完就能用。只有把 CASEHUB_DATABASE_URL 切成 mysql+pymysql:// 时才用得上，
 # 平时跑 SQLite 完全用不到它 —— 但放进 requirements 里，别人 clone 下来就一步到位。
 pymysql==1.2.4
+# MySQL 8 默认的认证插件是 caching_sha2_password，PyMySQL 走这个插件时要做 RSA 加密，
+# 需要 cryptography 才能完成握手。缺了它，第一连就会报
+#   "cryptography is required for sha256_password or caching_sha2_password auth methods"
+# 本机的 MySQL 配的是老式 mysql_native_password，所以本地不加也能连；
+# 但 CI 里跑的是官方镜像（默认插件），GitHub 上就是这么红起来的。
+cryptography>=43.0

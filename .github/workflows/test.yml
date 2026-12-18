@@ -122,17 +122,25 @@ jobs:
           - 3306:3306
 
         options: >-
-          --default-authentication-plugin=mysql_native_password
           --health-cmd="mysqladmin ping -h 127.0.0.1"
           --health-interval=5s
           --health-timeout=5s
           --health-retries=20
-        # 上面第一行 --default-authentication-plugin=mysql_native_password 不是可选项：
-        #   MySQL 8 默认用 caching_sha2_password（更安全），但 PyMySQL 走这种认证需要
-        #   额外的 cryptography 包，否则第一连就报 "cryptography is required for
-        #   sha256_password or caching_sha2_password auth methods"。
-        #   本机 my.ini 里也是同一个设置 —— CI 和本地保持一致，才不会出现
-        #   "本地能连、CI 连不上"这种最难查的差异。
+        # 【这里踩过一个坑，写下来】
+        #   一开始在这里加了 --default-authentication-plugin=mysql_native_password，
+        #   想让容器用"老式"认证插件（和本机 my.ini 一致）。结果 job 在
+        #   Initialize containers 就直接挂：Exit code 125。
+        #   原因：services.options 里的内容会被**原样拼到 docker create 的参数里**，
+        #   而且位置在镜像名之前 —— docker 会把它们当成**自己的**参数解析，
+        #   不认识 --default-authentication-plugin 就报错退出。
+        #   也就是说：这里只能写 docker 的参数（--health-*、--memory 之类），
+        #   不能写容器内 mysqld 的参数（Actions 的 service 也不支持自定义 command）。
+        #
+        #   那 caching_sha2_password 怎么办？改成让客户端支持它：
+        #   requirements.txt 里加了 cryptography，PyMySQL 才能完成
+        #   caching_sha2_password 的完整认证（否则第一连就报
+        #   "cryptography is required for sha256_password or caching_sha2_password"）。
+        #   顺带一个好处：这更接近真实环境 —— 现实里的 MySQL 8 默认就是这个插件。
 
     steps:
       - name: Checkout
