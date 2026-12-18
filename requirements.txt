@@ -4,3 +4,6 @@ SQLAlchemy==2.1.9
 pydantic==2.14.4
 httpx==0.29.0
 pytest==9.2.0
+# 认证：PyJWT 签发/校验 token，bcrypt 存密码哈希
+PyJWT==2.15.1
+bcrypt==5.1.0

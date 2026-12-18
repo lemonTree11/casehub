@@ -42,12 +42,19 @@ _TEST_DB = _TMP_ROOT / "test.db"
 # 因为 SQLAlchemy 的连接串里反斜杠会被当转义符，容易出怪问题。
 os.environ["CASEHUB_DATABASE_URL"] = "sqlite:///" + _TEST_DB.as_posix()
 
+# bcrypt 代价因子降到 4（生产默认 12）。同样是 import 前必须设好。
+# 理由：每条测试都要登录一次做密码校验，rounds=12 一次 0.2 秒，
+# 上百条测试光校验就几十秒。降到 4 快 256 倍，且哈希格式不变、断言照旧。
+# 只影响"新算出来的哈希"，生产库里已有的 12-轮哈希验起来依然正常。
+os.environ.setdefault("CASEHUB_BCRYPT_ROUNDS", "4")
+
 # ---- 到这里环境变量已经设好，现在才允许导入 app ----
 # noqa: E402 是告诉代码检查工具"我知道 import 不在文件开头，别报警"
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.database import Base, SessionLocal, engine  # noqa: E402
 from app.main import app  # noqa: E402
+from app.routers.auth import DEFAULT_ADMIN_PASSWORD, DEFAULT_ADMIN_USERNAME, ensure_default_admin  # noqa: E402
 
 
 # ============================================================
@@ -75,16 +82,22 @@ def clean_db():
     这样第 2 个测试永远看不到第 1 个测试留下的数据，
     不用去猜"上一个测试到底插了几条"。
 
-    速度说明：SQLite 删建四张空表是毫秒级，几十个测试也感觉不到慢。
+    速度说明：SQLite 删建五张空表是毫秒级，几十个测试也感觉不到慢。
     换成 MySQL 时这套做法会明显变慢，那时一般改用"事务回滚"方案。
+
+    【为什么要再调一次 ensure_default_admin】
+        drop_all 会把 users 表也删掉，默认管理员跟着没了。
+        后面的 client 要向 /api/auth/login 要 token，库里没人就登不进去。
+        所以每次重建表之后立刻补一个 admin，保证"每个测试都能登录"。
     """
     Base.metadata.drop_all(bind=engine)     # 清空结构，顺带清空数据
-    Base.metadata.create_all(bind=engine)   # 按 models.py 重新建四张表
+    Base.metadata.create_all(bind=engine)   # 按 models.py 重新建五张表
+    ensure_default_admin()                  # 重建默认管理员（幂等）
     yield                                   # yield 前面的代码 = 测试前，后面 = 测试后（这里不需要收拾）
 
 
 # ============================================================
-# fixture 2：假浏览器 client
+# fixture 2：假浏览器 client（**已登录**）
 # ============================================================
 @pytest.fixture
 def client():
@@ -103,6 +116,45 @@ def client():
     【with 的作用】
         用 with 进入时会走一遍 app 的启动流程，退出时走一遍关闭流程，
         保证和真实运行时行为一致（比如未来加了 startup 钩子也不会漏测）。
+
+    【加了鉴权后为什么要先登录】
+        三个业务路由现在都要求 token，不带头一律 401。
+        但已有 164 条测试全是"拿 client 直接请求业务接口"的写法，
+        如果改签名去传 token，等于把几十个文件全改一遍 —— 纯噪音。
+
+        这里的做法：建好 client 后先登录一次，把 Authorization 写进
+        client 的默认请求头。之后所有 client.get/post 都自动带上 token，
+        现有测试一个字都不用改。
+
+        c.headers.update(...) 改的是这个 TestClient 实例的默认头，
+        只影响本 fixture 返回的这一个 client，不会污染全局，也不会跨测试残留
+        （每个测试都会新建一个 TestClient）。
+    """
+    with TestClient(app) as c:
+        r = c.post(
+            "/api/auth/login",
+            json={"username": DEFAULT_ADMIN_USERNAME, "password": DEFAULT_ADMIN_PASSWORD},
+        )
+        assert r.status_code == 200, f"测试夹具登录失败：{r.status_code} {r.text}"
+        token = r.json()["access_token"]
+        c.headers.update({"Authorization": f"Bearer {token}"})
+        yield c
+
+
+# ============================================================
+# fixture 2.5：**未登录**的 client（专测 401）
+# ============================================================
+@pytest.fixture
+def anon_client():
+    """
+    跟 client 完全一样，但**不带 token**。
+
+    用途：验证"没登录就进不来"。这类测试是守卫型测试 ——
+    功能测试只能证明"能进去"，证明不了"别人进不来"。
+
+    用法：
+        def test_projects_requires_auth(anon_client):
+            assert anon_client.get("/api/projects").status_code == 401
     """
     with TestClient(app) as c:
         yield c

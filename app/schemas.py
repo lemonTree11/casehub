@@ -330,3 +330,62 @@ class ProjectStats(BaseModel):
     pass_rate: float
     priority_breakdown: dict[str, int]
     trend: list[TrendPoint]
+
+
+# ============================================================
+# 认证（登录 / 当前用户）
+# ============================================================
+class LoginRequest(BaseModel):
+    """
+    登录请求体。
+
+    【为什么不用 OAuth2 那种表单格式】
+        OAuth2 规范要求 username/password 用 form-urlencoded 提交。
+        但前端用 JSON 更顺手（和其他接口一致），
+        /docs 里粘贴 token 也照样能调，所以这里用 JSON。
+        这是"实用优先"，不是违反规范 —— 我们本来也不是完整的 OAuth2 服务。
+    """
+
+    username: str = Field(..., min_length=1, max_length=50, description="用户名")
+    # max_length=72 不是随便定的：bcrypt 只处理前 72 字节，
+    # 超出的部分会被静默丢弃。卡在这里，用户才知道"密码到底算了几位"。
+    password: str = Field(..., min_length=1, max_length=72, description="密码")
+
+
+class TokenOut(BaseModel):
+    """
+    登录成功后返回的令牌。
+
+    access_token 是一串 JWT，前端要存起来，之后每个请求都放在
+        Authorization: Bearer <access_token>
+    里带回来。
+
+    token_type 固定为 "bearer"，这是 OAuth2 配套的约定写法，
+    前端据此决定请求头的前缀。expires_in 是有效期秒数，
+    前端可以用它提前提示"登录快过期了"。
+    """
+
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int                    # 有效期（秒）
+
+
+class UserOut(BaseModel):
+    """
+    返回给前端的用户信息。
+
+    【注意这里没有 password_hash】
+        这不是疏忽，是刻意的：响应模型就是白名单，
+        没列出来的字段绝不会泄露出去。
+        即使哪天有人手滑 return 了整个 User 对象，也不会把哈希带出去。
+
+    from_attributes=True 让 Pydantic 能直接读 SQLAlchemy 对象的属性
+    （v2 里替代了 v1 的 orm_mode = True）。
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    is_active: bool
+    created_at: datetime

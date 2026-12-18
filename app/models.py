@@ -5,11 +5,12 @@
 一个类属性 = 一个列。建表、查询、增删改都由 SQLAlchemy 自动翻译成 SQL，
 你不需要手写 CREATE TABLE / SELECT。
 
-目前四张表：
+目前五张表：
     projects     —— 被测项目，一个项目下面挂多条用例
     cases        —— 接口测试用例（怎么发请求 + 期望什么结果）
     executions   —— 每一次执行的记录（一条用例会被跑很多次，历史要留着）
     environments —— 执行环境（根域名 + 公共请求头），让同一批用例能切环境跑
+    users        —— 登录账号（用户名 + 密码哈希），用于接口鉴权
 
 表与表的关系：
     projects  1 ── N  cases        （删项目连带删用例）
@@ -250,5 +251,58 @@ class Environment(Base):
 
     # 是否默认环境。全系统只允许一个 True，由接口层保证
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+# ============================================================
+# 表 5：users（登录账号）
+# ============================================================
+class User(Base):
+    """
+    系统用户，用来做接口鉴权。
+
+    【最关键的一条：绝不存明文密码】
+        数据库里存的是 password_hash，不是 password。
+        bcrypt 算出来的哈希长这样：
+            $2b$12$KIXQ...（60 个字符，前 4 位是算法和代价因子）
+
+        为什么这一条如此重要：
+            很多人（包括很多公司）的数据库被拖走时，用户密码是明文的，
+            攻击者拿去撞库，一个人的密码能登进他的邮箱、网银。
+            如果存的是 bcrypt 哈希，即使库被拖走，攻击者也几乎不可能还原出原文。
+
+        bcrypt 为什么不用怕"被暴力猜"：
+            它故意设计得很慢（默认代价因子 12，一次哈希约 0.2 秒），
+            而且每次哈希都掺入随机盐（salt）。
+            于是：
+              1. 想穷举字典？每一次尝试都要 0.2 秒，跑不动
+              2. 想用彩虹表（预先算好的哈希表）？盐让同一个密码每次结果都不同，表就废了
+              3. 两个用户密码相同？哈希也不同，看不出来
+
+    【bcrypt 有一个 72 字节硬限制】
+        超过 72 字节的部分会被静默忽略。
+        所以 schemas 里把密码长度卡在 72 以内，
+        否则"密码很长很安全"会变成"后 40 位根本没参与计算"，是虚假的安全感。
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    # unique + index：用户名不允许重复，且登录时要按用户名查，加索引更快
+    username: Mapped[str] = mapped_column(
+        String(50), unique=True, index=True, comment="登录用户名"
+    )
+
+    # 存哈希，不存明文。长度给 255 是留足余量（bcrypt 输出固定 60 字符，
+    # 将来换 argon2 之类的算法会更长）
+    password_hash: Mapped[str] = mapped_column(
+        String(255), comment="bcrypt 密码哈希，绝不存明文"
+    )
+
+    # 是否启用。留这个字段是为了将来"停用账号但不删除"——
+    # 删用户会让历史操作记录失去归属，停用更合适。
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

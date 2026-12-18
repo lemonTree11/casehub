@@ -425,6 +425,123 @@
 
   .muted { color: var(--muted); }
   .row-actions { display: flex; gap: 6px; }
+
+  /* ==========================================================================
+     登录遮罩层
+     --------------------------------------------------------------------------
+     为什么用 position: fixed + inset: 0
+       fixed 让它脱离文档流、相对视口定位；inset: 0 等于 top/right/bottom/left 全为 0，
+       于是它铺满整个窗口。
+     为什么用不透明底色而不是半透明
+       半透明能看见底下没登录时的空界面（空项目列表 + 各种按钮），
+       既难看又让人误以为可以点。直接盖住更干净。
+     z-index: 9999
+       保证在最上层。现有界面的 z-index 都在 100 以下，这个值足够压住全部。
+     ========================================================================== */
+  .login-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg);
+  }
+
+  .login-card {
+    width: 340px;               /* 固定宽度，不跟着窗口拉长 —— 输入框拉满屏会很难看 */
+    padding: 28px 26px 24px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+  }
+
+  .login-card h1 {
+    margin: 0 0 4px;
+    font-size: 19px;
+    font-weight: 600;
+  }
+
+  .login-card .sub {
+    margin: 0 0 20px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .login-field { margin-bottom: 12px; }
+
+  .login-field label {
+    display: block;
+    margin-bottom: 5px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .login-field input {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    font-size: 13px;
+    color: var(--text);
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    outline: none;
+  }
+
+  .login-field input:focus {
+    border-color: var(--blue);
+    box-shadow: 0 0 0 3px var(--blue-soft);
+  }
+
+  .login-error {
+    margin: 0 0 12px;
+    padding: 7px 10px;
+    font-size: 12px;
+    color: var(--red);
+    background: var(--red-soft);
+    border-radius: 6px;
+  }
+
+  .login-card button {
+    width: 100%;
+    height: 36px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #fff;
+    background: var(--blue);
+    border: 0;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .login-card button:disabled {
+    opacity: .6;
+    cursor: not-allowed;
+  }
+
+  /* 顶栏右侧的"当前用户 + 退出" */
+  .current-user {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .current-user strong { color: var(--text); font-weight: 500; }
+
+  .link-btn {
+    padding: 2px 6px;
+    font-size: 12px;
+    color: var(--blue);
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .link-btn:hover { text-decoration: underline; }
 </style>
 </head>
 
@@ -436,6 +553,56 @@
   如果你去掉 id 或改错名字，页面会原样显示 {{ xxx }} 这种占位文字。
 -->
 <div id="app">
+
+  <!-- ======================================================================
+       登录遮罩层
+       ----------------------------------------------------------------------
+       v-if="!token" —— 只要没有 token（没登录或已退出），这一层就铺满全屏，
+       把后面整个界面盖住，用户只能看到登录框。
+       登录成功后 doLogin() 会写入 this.token，这个 div 立刻消失 —— 这就是
+       "数据驱动视图"：没有一行"隐藏 DOM"的代码，改的只是一个变量。
+
+       @submit.prevent 而不是 @click：
+         把登录做成真正的表单提交，好处是**在密码框里按回车就能登录**。
+         这是用户最自然的操作，不做的话体验很差。
+         .prevent 阻止表单默认的"提交并刷新页面"。
+
+       type="password" 是浏览器内置的掩码，别自己用 * 号去拼（那样密码会留在 DOM 里）。
+       autocomplete 属性让浏览器的密码管理器能正常识别和填充。
+       ====================================================================== -->
+  <div class="login-mask" v-if="!token">
+    <form class="login-card" @submit.prevent="doLogin">
+      <h1>CaseHub</h1>
+      <p class="sub">自动化用例管理平台 · 请先登录</p>
+
+      <!-- v-if 在这种情况下会比 v-show 更好：没错误时这个元素压根不存在，
+           而 v-show 只是 display:none，元素还在 DOM 里 -->
+      <p class="login-error" v-if="loginError">{{ loginError }}</p>
+
+      <div class="login-field">
+        <label>用户名</label>
+        <input v-model.trim="loginForm.username" autocomplete="username"
+               :disabled="loginBusy" placeholder="admin" />
+      </div>
+
+      <div class="login-field">
+        <label>密码</label>
+        <input type="password" v-model="loginForm.password" autocomplete="current-password"
+               :disabled="loginBusy" placeholder="请输入密码" />
+      </div>
+
+      <!--
+        禁用的两个条件：
+          1. loginBusy —— 正在请求，防止连点发出两次登录
+          2. 用户名或密码为空 —— 空着点也没意义，还白白浪费一次请求
+        :disabled="a || b || c" 里任何一项为真就禁用。
+      -->
+      <button type="submit"
+              :disabled="loginBusy || !loginForm.username || !loginForm.password">
+        {{ loginBusy ? '登录中…' : '登录' }}
+      </button>
+    </form>
+  </div>
 
   <!-- ======================================================================
        顶栏
@@ -472,6 +639,18 @@
     </div>
 
     <button class="btn" :disabled="busy" @click="loadAll">刷新</button>
+
+    <!--
+      当前用户 + 退出。
+      v-if="authUser" —— 还没登录时 authUser 是 null，这块不渲染，
+      避免遮罩层后面露出一个"您好，null"。
+      @click="logout()" 注意带括号：这里没参数，带不带都行，
+      但养成习惯 —— 不带括号时 Vue 会把点击事件对象当第一个参数传进方法。
+    -->
+    <div class="current-user" v-if="authUser">
+      <span><strong>{{ authUser.username }}</strong></span>
+      <button class="link-btn" @click="logout()">退出</button>
+    </div>
   </header>
 
   <!-- ======================================================================
@@ -1009,6 +1188,18 @@ createApp({
   ------------------------------------------------------------------ */
   data() {
     return {
+      // ---- 认证状态 ----
+      // token 从 localStorage 里读：刷新页面后不用重新登录。
+      // 为什么不放 sessionStorage：那样关掉标签页就掉登录，8 小时有效期白设了。
+      // 为什么不放内存变量：刷新就没了，体验最差。
+      // 注意 token 存 localStorage 有 XSS 风险（脚本能读到），
+      // 更严格的做法是 HttpOnly Cookie，但那需要后端配合改响应方式，先记着。
+      token: localStorage.getItem('casehub_token') || '',
+      authUser: null,        // GET /api/auth/me 的结果：{id, username, is_active, created_at}
+      loginForm: { username: '', password: '' },
+      loginBusy: false,      // 登录请求进行中，禁用按钮防连点
+      loginError: '',        // 登录失败原因，显示在表单上方
+
       // ---- 从后端拉回来的列表 ----
       projects: [],        // 所有项目
       environments: [],    // 所有执行环境（顶栏下拉用）
@@ -1115,9 +1306,28 @@ createApp({
     async api(path, options = {}) {
       const res = await fetch(path, {
         // 后端用 Pydantic 解析 JSON 请求体，必须声明这个头，否则会 422
-        headers: { 'Content-Type': 'application/json' },
+        //
+        // Authorization 头：有 token 才加。用三元展开而不是永远带一个空值，
+        // 是因为 "Bearer " 后面空着会让后端的 HTTPBearer 解析出一个空 token，
+        // 日志里看着莫名其妙；干脆不发这个头。
+        //
+        // 【注意】如果哪天调用时自己传了 options.headers，会整体覆盖这里，
+        // 把 Authorization 冲掉 → 直接 401。所以走 api() 就不要再传 headers。
+        headers: {
+          'Content-Type': 'application/json',
+          ...(this.token ? { Authorization: 'Bearer ' + this.token } : {})
+        },
         ...options   // 展开用户传的配置，放在后面所以能覆盖上面的默认值
       });
+
+      // 401：token 没带 / 过期 / 被改过 / 用户被删或被停用。
+      // 统一在这里收口 —— 不用每个调用点都写一遍"如果 401 就去登录"。
+      // 注意登录接口不经过这个函数（doLogin 自己发 fetch），
+      // 否则"密码输错"也会被当成"登录过期"，提示会自相矛盾。
+      if (res.status === 401) {
+        this.handleUnauthorized();
+        throw new Error('登录已过期，请重新登录');
+      }
 
       // 204 No Content：删除类接口的成功响应，没有响应体，不能调 res.json()
       if (res.status === 204) return null;
@@ -1138,6 +1348,103 @@ createApp({
         throw new Error(msg);
       }
       return data;
+    },
+
+    /* ================================================================
+       登录 / 退出 / 失效处理
+       ----------------------------------------------------------------
+       这三个方法都只改 token 和几个状态变量，界面自己会跟着变：
+         token 有值 → 遮罩层消失、主界面可用（且顶栏出现用户名）
+         token 空   → 遮罩层出现，回到登录页
+       ================================================================ */
+
+    /* 提交登录表单。不经过 api()，理由见 api() 里 401 分支的注释。 */
+    async doLogin() {
+      if (this.loginBusy) return;      // 双保险：按钮虽然禁用了，回车也可能触发
+      this.loginBusy = true;
+      this.loginError = '';
+
+      try {
+        const res = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(this.loginForm)
+        });
+
+        let data = null;
+        try { data = await res.json(); } catch (e) { data = null; }
+
+        if (!res.ok) {
+          // 401 = 用户名或密码错；403 = 账号停用；422 = 输入格式不对
+          this.loginError =
+            (data && typeof data.detail === 'string') ? data.detail
+            : '登录失败（HTTP ' + res.status + '）';
+          return;
+        }
+
+        this.token = data.access_token;
+        localStorage.setItem('casehub_token', this.token);
+        // 密码用完立刻清掉，不留在内存里等垃圾回收
+        this.loginForm.password = '';
+
+        await this.afterLogin();
+      } catch (e) {
+        // 走到这里说明请求根本没发出去 / 服务没启动
+        this.loginError = '无法连接服务器：' + e.message;
+      } finally {
+        this.loginBusy = false;
+      }
+    },
+
+    /* 有 token 之后的第一件事：确认它真的有效，然后拉业务数据。
+       为什么要先问 /api/auth/me 而不是直接 loadAll：
+         localStorage 里的 token 可能是昨天存的、已过期，
+         也可能用户已被停用。先验一次，避免"拉业务数据时 401 → 页面闪一下" 。 */
+    async afterLogin() {
+      try {
+        this.authUser = await this.api('/api/auth/me');
+      } catch (e) {
+        return;   // 401 已经在 api() 里调过 handleUnauthorized，界面已回登录页
+      }
+      await this.loadAll();
+    },
+
+    /* 主动点"退出" */
+    logout() {
+      this.token = '';
+      this.authUser = null;
+      this.loginForm.password = '';
+      this.loginError = '';
+      localStorage.removeItem('casehub_token');
+      this.clearBusinessData();
+    },
+
+    /* 被动失效（api() 收到 401 时调用） */
+    handleUnauthorized() {
+      this.token = '';
+      this.authUser = null;
+      localStorage.removeItem('casehub_token');
+      this.clearBusinessData();
+      this.loginError = '登录已过期，请重新登录';
+    },
+
+    /* 清空所有业务数据。
+       为什么必须清：否则换个人登录时，新数据回来之前会先闪一下
+       上一个人的项目名和用例标题 —— 这在多人共用的机器上是实打实的信息泄露。 */
+    clearBusinessData() {
+      this.projects = [];
+      this.environments = [];
+      this.cases = [];
+      this.casesTotal = 0;
+      this.casesPage = 1;
+      this.casesPages = 0;
+      this.currentProjectId = null;
+      this.currentEnvId = null;
+      this.casesKeyword = '';
+      this.casesPriority = '';
+      this.lastResults = {};
+      this.runSummary = null;
+      this.stats = null;
     },
 
     /* 右下角提示。
@@ -1511,7 +1818,11 @@ createApp({
     常见的几个钩子顺序：beforeCreate → created → beforeMount → mounted
   ------------------------------------------------------------------ */
   mounted() {
-    this.loadAll();
+    // 有 token 才去验；没 token 什么都不做 —— 遮罩层（v-if="!token"）自然是显示的，
+    // 也不该去调业务接口（那只会拿到 401，白白刷一条错误提示）。
+    if (this.token) {
+      this.afterLogin();
+    }
   }
 
 }).mount('#app');   // 把实例挂到 id="app" 的元素上，Vue 开始接管里面的模板

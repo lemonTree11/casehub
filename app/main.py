@@ -35,7 +35,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 
 from .database import Base, engine
-from .routers import cases, environments, projects
+from .routers import auth, cases, environments, projects
+from .routers.auth import ensure_default_admin
 
 # 前端静态文件目录。
 # 用 __file__ 定位而不是写死 "app/static"，是为了无论从哪个工作目录启动都能找到。
@@ -52,6 +53,14 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 # 后面第 2 阶段加 executions 表时它是新建表，没问题；
 # 但如果是给旧表加字段，就要用 Alembic 做迁移，或者删库重建（开发期最简单）。
 Base.metadata.create_all(bind=engine)
+
+# ========== 1.5 保证有一个能登录的账号 ==========
+# 加了鉴权之后，users 表为空就等于"谁也进不去"。这里在启动时兜一层：
+# 没有用户就建一个默认管理员（admin / admin123，可用环境变量改密码）。
+#
+# 这个函数是幂等的：已经有用户就直接返回，重复启动不会报错、也不会重复建。
+# 为什么放在 create_all 之后：users 表必须先存在。
+ensure_default_admin()
 
 # ========== 2. 创建应用 ==========
 # 这三个参数都会显示在 /docs 页面顶部：
@@ -90,6 +99,10 @@ app.add_middleware(
 # 注意路由顺序：FastAPI 按注册顺序匹配路径。
 # 如果以后有 /api/cases/stats 这种固定路径，要写在 /api/cases/{case_id} 之前，
 # 否则 "stats" 会被当成 case_id 去解析，直接 422。
+#
+# 顺序上把 auth 放第一个：登录接口是公开的，其余三组都要求登录。
+# 虽然现在的路径没有重叠、顺序还无所谓，但养成"公开路由在前"的习惯更安全。
+app.include_router(auth.router)
 app.include_router(projects.router)
 app.include_router(cases.router)
 app.include_router(environments.router)

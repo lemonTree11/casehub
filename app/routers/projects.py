@@ -41,6 +41,7 @@ from ..schemas import (
     TrendPoint,
 )
 from ..runner import execute_case as run_case
+from ..security import get_current_user
 
 # ========== 创建路由对象 ==========
 # APIRouter 相当于"一组接口的容器"，最后在 main.py 里 include_router 挂到 app 上。
@@ -49,7 +50,17 @@ from ..runner import execute_case as run_case
 #   所以下面写 @router.get("") 实际就是 GET /api/projects
 #
 # tags=["项目"]：在 /docs 页面上把这些接口归到一个叫"项目"的分组里，看起来清爽
-router = APIRouter(prefix="/api/projects", tags=["项目"])
+#
+# dependencies=[Depends(get_current_user)]：**整个文件的门卫**。
+#   写在 APIRouter 上，本文件每一个接口在进入函数前都会先验 token。
+#   加这一行 = 7 个接口全部受保护，不用逐个函数改签名。
+#   没带 token / token 过期 → 直接 401，业务代码一行都不会执行。
+#   注意 auth.py 里没有这一行，因为登录接口必须能匿名访问。
+router = APIRouter(
+    prefix="/api/projects",
+    tags=["项目"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 # ========== 1. 列表 ==========

@@ -23,8 +23,15 @@ from ..models import Case, Environment, Execution, Project
 from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from ..schemas import CaseCreate, CaseOut, CaseUpdate, ExecutionOut, Page
 from ..runner import execute_case as run_case
+from ..security import get_current_user
 
-router = APIRouter(prefix="/api/cases", tags=["用例"])
+# dependencies=[Depends(get_current_user)]：整个文件的接口都要先登录。
+# 认证相关说明见 app/security.py 的 get_current_user 与 projects.py 的路由定义处。
+router = APIRouter(
+    prefix="/api/cases",
+    tags=["用例"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 # ========== 1. 列表（带筛选 + 分页）==========

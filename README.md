@@ -4,7 +4,7 @@
 
 一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
 
-当前进度：**后端功能完整 + 前端页面可用 + 164 条自动化测试全绿**，21 个接口 100% 覆盖。
+当前进度：**后端功能完整 + 前端页面可用 + 登录鉴权已上线 + 194 条自动化测试全绿**，23 个接口 100% 覆盖。
 
 ---
 
@@ -14,7 +14,7 @@
 |---|---|
 | Python | 3.13.17（`D:\Python313`） |
 | 虚拟环境 | `D:\projects\casehub\.venv` |
-| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 |
+| 依赖 | FastAPI 0.165 / Uvicorn 0.54 / SQLAlchemy 2.1.9 / Pydantic 2.14 / httpx 0.29 / pytest 9.2 / PyJWT 2.15 / bcrypt 5.1 |
 | 数据库 | SQLite，文件 `D:\projects\casehub\casehub.db`（测试跑在临时库上，不碰它） |
 | 前端 | Vue 3.5.13 全局构建版，本地存放，无 Node、无构建步骤 |
 
@@ -40,21 +40,24 @@ D:\projects\casehub\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --
 casehub/
 ├── app/
 │   ├── database.py          数据库连接、会话工厂、Base、get_db 依赖注入
-│   ├── models.py            四张表：Project / Case / Execution / Environment
+│   ├── models.py            五张表：Project / Case / Execution / Environment / User
 │   ├── schemas.py           接口的输入输出模型（Pydantic）+ 通用分页容器 Page
+│   ├── security.py          密码哈希、JWT 签发与校验、get_current_user 依赖
 │   ├── pagination.py        分页公共实现：数总数、取当前页、算总页数
 │   ├── runner.py            执行引擎：把一条用例变成一次真实 HTTP 请求
-│   ├── main.py              应用入口：建表、CORS、注册路由、挂前端
+│   ├── main.py              应用入口：建表、建默认管理员、注册路由、挂前端
 │   ├── static/
-│   │   ├── index.html       前端页面（样式 + 结构 + 逻辑都在里面）
+│   │   ├── index.html       前端页面（样式 + 结构 + 逻辑都在里面，含登录页）
 │   │   └── vue.global.prod.js  Vue 3 本地副本（不依赖 CDN）
 │   └── routers/
+│       ├── auth.py          登录 + 当前用户 + 默认管理员初始化
 │       ├── projects.py      项目接口 + 批量执行 + 统计
 │       ├── cases.py         用例接口 + 单条执行 + 执行历史
 │       └── environments.py  环境接口（域名 + 公共请求头）
 ├── tests/
-│   ├── conftest.py          测试地基：库隔离、client、db 三个 fixture
+│   ├── conftest.py          测试地基：库隔离、client（已登录）、anon_client、db
 │   ├── test_health.py       服务探活 + 页面可达 + 库隔离自检
+│   ├── test_auth.py         登录与鉴权 30 条
 │   ├── test_projects.py     项目接口 14 条
 │   ├── test_cases.py        用例接口 17 条
 │   ├── test_environments.py 环境接口 19 条
@@ -71,10 +74,14 @@ casehub/
 
 ## 已实现的接口
 
+**除 `/`、`/docs`、`/api/health`、`/api/auth/login` 外，所有接口都必须带 `Authorization: Bearer <token>`，否则返回 401。**
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/` | 管理页面 |
-| GET | `/api/health` | 健康检查 |
+| GET | `/` | 管理页面（自带登录页） |
+| GET | `/api/health` | 健康检查（公开，供探活） |
+| POST | `/api/auth/login` | 登录，返回 JWT（公开） |
+| GET | `/api/auth/me` | 当前登录用户 |
 | GET | `/api/projects` | 项目列表（分页） |
 | POST | `/api/projects` | 新建项目 |
 | GET | `/api/projects/{id}` | 项目详情 |
@@ -119,6 +126,66 @@ casehub/
 
 分页逻辑集中在 `app/pagination.py`，三个接口共用同一个 `paginate()`。
 
+## 登录鉴权
+
+### 怎么用
+
+```powershell
+# 1. 登录换 token
+$body = '{"username":"admin","password":"admin123"}'
+$r = Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/auth/login" -Method POST -Body $body -ContentType "application/json"
+$r.access_token
+
+# 2. 带上 token 访问业务接口
+Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/projects" -Headers @{ Authorization = "Bearer $($r.access_token)" }
+```
+
+页面上不用管这些：打开 `http://127.0.0.1:8000/` 先看到登录框，登进去之后 token 存在 `localStorage`，刷新不掉登录，点顶栏"退出"清除。
+
+### 默认账号
+
+首次启动时如果 `users` 表是空的，自动创建 `admin` / `admin123`。
+
+**上线前必须改**，通过环境变量注入：
+
+```powershell
+$env:CASEHUB_ADMIN_PASSWORD = "一个够长的密码"
+$env:CASEHUB_SECRET_KEY = "python -c \"import secrets; print(secrets.token_urlsafe(48))\" 的输出"
+```
+
+| 环境变量 | 作用 | 不设的后果 |
+|---|---|---|
+| `CASEHUB_SECRET_KEY` | JWT 签名密钥 | 用代码里的开发默认值 —— 看过源码的人都能伪造任意用户的 token |
+| `CASEHUB_ADMIN_PASSWORD` | 默认管理员密码 | `admin123` |
+| `CASEHUB_BCRYPT_ROUNDS` | bcrypt 代价因子 | 12（生产强度）。测试里设 4，快 256 倍 |
+
+### 四个设计选择
+
+**密码存 bcrypt 哈希，不存明文、也不存 MD5**
+bcrypt 自带随机盐（同样密码每次哈希都不同），且"故意慢"（0.2 秒/次），暴力破解的代价随尝试次数线性上升。bcrypt 只认前 72 字节，所以 `LoginRequest` 把 password 限制在 72 字符 —— 否则用户设了 100 位密码，实际只有前 72 位生效，他自己还以为很安全。
+
+**登录失败统一回 401 + 同一句话**
+"用户不存在"和"密码错误"的提示必须一字不差，否则等于给攻击者一个用户名枚举接口。用户不存在时还会走一次假哈希，把两条路径的响应耗时拉平（防时序探测）。
+
+**保护接口写在 APIRouter 上，不是逐个函数加**
+```python
+router = APIRouter(
+    prefix="/api/projects",
+    tags=["项目"],
+    dependencies=[Depends(get_current_user)],   # 一行 = 本文件所有接口都要登录
+)
+```
+用中间件也能做，但要自己维护"哪些路径放行"的白名单，加新路由容易漏。声明式的好处是"加保护"和"加接口"在同一个地方。
+
+**每次请求都回库查用户，不只验签名**
+token 签名有效不代表用户还有效。`get_current_user` 四步走：有没有 token → 验签和过期 → 用户还在不在 → 是否停用。这样管理员点"停用"能立刻生效，不用等 8 小时 token 自然过期。
+
+### 前端的三个处理
+
+- `api()` 统一注入 `Authorization` 头，401 时清 token、清业务数据、回登录页 —— 调用点不用各写一遍
+- 登录接口不经过 `api()`，否则"密码输错"会被当成"登录过期"，提示自相矛盾
+- 退出/失效时清空 `projects`/`cases` 等业务数据，避免换人登录时先闪一下上一个人的数据
+
 ## 数据结构
 
 **Project**：id、name（唯一）、description、created_at
@@ -129,7 +196,9 @@ casehub/
 
 **Environment**：name（唯一）、base_url、headers(公共头)、is_default、created_at
 
-关系：项目 1 — N 用例，用例 1 — N 执行记录，两者都配了 cascade（删父连带删子）。执行记录与环境**不设外键**，只存 `env_id + env_name` 副本，环境改名或删除后历史仍可读。
+**User**：username（唯一）、password_hash(bcrypt)、is_active、created_at
+
+关系：项目 1 — N 用例，用例 1 — N 执行记录，两者都配了 cascade（删父连带删子）。执行记录与环境**不设外键**，只存 `env_id + env_name` 副本，环境改名或删除后历史仍可读。User 目前与业务表没有关联 —— 执行记录还不记"谁跑的"，这是有意留的下一步。
 
 ## 几个关键设计
 
@@ -151,7 +220,7 @@ casehub/
 
 ## 自动化测试
 
-21 个接口 + 执行引擎全部有覆盖，共 **164 条**，全量跑完约 40 秒。
+23 个接口 + 执行引擎全部有覆盖，共 **194 条**，全量跑完约 34 秒。
 
 ### 怎么跑
 
@@ -180,7 +249,7 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 ### CI：每次 push 自动跑
 
-`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 142 条测试。
+`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 194 条测试。
 
 看结果去仓库的 **Actions** 标签页，或直接点 README 顶部那个 badge。绿色说明全过，红色点进去能看到具体哪条挂了、挂在哪一行。失败时还能下载 `pytest-report` 这个 artifact（JUnit XML 格式）。
 
@@ -200,6 +269,7 @@ runs-on: ${{ matrix.os }}
 | 文件 | 条数 | 重点守的东西 |
 |---|---|---|
 | `test_health.py` | 4 | 服务活着、页面能打开、**测试库确实是隔离的** |
+| `test_auth.py` | 30 | **不登进不来**、签名/过期/停用全拦、用户名枚举防护、`alg=none` 伪造 |
 | `test_projects.py` | 14 | PATCH 只改传了的字段、删项目连带删用例、重名 409 |
 | `test_cases.py` | 17 | 三条件叠加筛选、PATCH 不能把用例挪到别的项目、headers 允许任何字符串 |
 | `test_environments.py` | 19 | **全局只有一个默认环境**、删环境后历史记录仍可读 |
@@ -225,25 +295,26 @@ import 完成后立刻检查 `engine.url`，一旦发现不包含 `casehub_test_
 这是防呆：万一环境变量名拼错、隔离失效，第 2 个测试就会在你真实的 `casehub.db` 上增删数据。宁可让测试跑不起来，也不能默默污染数据。
 
 **第三道：每个测试重建表**
-`clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`。
+`clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`，然后补建默认管理员（`drop_all` 会把 admin 一起删掉，不补的话所有测试都会因登录失败而挂）。
 这样第 2 条测试永远看不到第 1 条留下的数据，不用去猜"上一条到底插了几条"。
-SQLite 删除重建空表是毫秒级，164 条约 40 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
+SQLite 删除重建空表是毫秒级，194 条约 34 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
 
 跑完测试后可以顺手核对一下生产库有没有被动过：
 
 ```powershell
-.venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('casehub.db'); print([(t, c.execute('select count(*) from '+t).fetchone()[0]) for t in ('projects','cases','executions','environments')])"
+.venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('casehub.db'); print([(t, c.execute('select count(*) from '+t).fetchone()[0]) for t in ('projects','cases','executions','environments','users')])"
 ```
 
-正常应该稳定输出 `2 / 8 / 34 / 2`，跑一百遍测试也不会变。
+正常应该稳定输出 `3 / 9 / 43 / 2 / 1`，跑一百遍测试也不会变。
 
 ### 三个 fixture 的分工
 
 | fixture | 相当于 | 用来干什么 |
 |---|---|---|
-| `client` | 假浏览器 | **验证**接口行为，走的是真实路由 + 真实依赖注入，只是跳过了网络层 |
+| `client` | 假浏览器（**已登录**） | **验证**接口行为。进 `with` 时先登录一次，把 token 写进默认请求头，所以现有测试不用逐个传 token |
+| `anon_client` | 陌生人 | 专测 401：没登录就该进不来 |
 | `db` | 上帝视角 | **准备**前提数据、**核查**副作用，不参与验证接口结果 |
-| `clean_db` | 保洁 | 每条测试前清空，`autouse` 不用声明 |
+| `clean_db` | 保洁 | 每条测试前清空重建 + 补建 admin，`autouse` 不用声明 |
 
 `client` 用的是 Starlette 的 `TestClient`，不会真开端口，是把请求直接递进 app —— 所以不需要先启动 uvicorn，也不会有端口占用问题。
 
@@ -313,22 +384,28 @@ db.add(record); db.commit()
 - 全局 `select { min-width: 260px }` 会把表单里的小下拉一起撑坏 —— 全局选择器影响面比想象的大
 - 请求头写错 JSON 时，执行器会**静默降级成空头**继续跑，所以前端提交前先 `JSON.parse` 校验
 - 单个/批量执行都是同步阻塞，用例多时会等较久（改异步是后续计划）
+- `insert into users` 前忘了 `create_all` 不会改已有表 —— 新增 `users` 是**建新表**，所以不用迁移；但以后给 `users` 加列就必须 ALTER
+- JWT 的 `sub` 必须是**字符串**。传 `int` 时 PyJWT 校验会报 `Subject must be a string`，token 直接作废
+- `bcrypt` 只认前 72 字节，超长部分静默丢弃。所以登录接口在 Pydantic 层就把密码限制到 72 字符
+- 测试里每条用例都走一次登录，`rounds=12` 会让 194 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
 
 ## 下一阶段计划
 
 已完成：
 
-- ✅ **pytest 自动化测试**：164 条，独立测试库 + 依赖覆盖，21 个接口全覆盖
+- ✅ **pytest 自动化测试**：194 条，独立测试库 + 依赖覆盖，23 个接口全覆盖
 - ✅ **列表分页**：三个列表接口统一分页结构，前端带翻页条
 - ✅ **用例搜索与筛选**：标题关键词（防抖 300ms）+ 优先级下拉，翻页时保留条件
 - ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
+- ✅ **登录鉴权**：JWT + bcrypt，三组业务路由全部受保护，前端登录页 + 自动续期校验
 
 待做（按建议顺序）：
 
-1. 登录鉴权（JWT + 密码哈希），现在局域网内任何人都能增删项目
-2. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）
+1. SQLite → MySQL，引入 Alembic 迁移（本机 MySQL 8.0 服务已装好，`casehub` 库已建）。**现在有四张表的结构改动都靠手工 ALTER，该上迁移了**
+2. 执行记录记 `user_id`，"谁跑的"这一栏现在是空的
 3. 执行改异步（后台任务 + 轮询进度），现在批量跑 100 条会让页面等很久
 4. 日志、`.env` 配置、Docker 打包
+5. 用户管理页（现在只有 admin 一个账号，加人得手动改库）
 
 ## 为什么这样分层
 

@@ -27,8 +27,15 @@ from ..database import get_db
 from ..models import Environment
 from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from ..schemas import EnvironmentCreate, EnvironmentOut, EnvironmentUpdate, Page
+from ..security import get_current_user
 
-router = APIRouter(prefix="/api/environments", tags=["环境"])
+# dependencies=[Depends(get_current_user)]：整个文件的接口都要先登录。
+# 认证相关说明见 app/security.py 的 get_current_user 与 projects.py 的路由定义处。
+router = APIRouter(
+    prefix="/api/environments",
+    tags=["环境"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 def _clear_other_defaults(db: Session, keep_id: int | None = None) -> None:
