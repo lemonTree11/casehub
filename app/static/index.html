@@ -1394,9 +1394,17 @@ createApp({
           this.loginForm.password || this.$refs.loginPass.value;
       }
 
-      // 缺项在提交时提示，而不是靠按钮变灰让用户去猜
-      if (!this.loginForm.username || !this.loginForm.password) {
-        this.loginError = '请输入用户名和密码';
+      // 缺项分开提示。合在一起写"请输入用户名和密码"会出现一种很迷惑的情况：
+      // 用户明明看到密码框里有圆点（浏览器自动填充的假显示），却被告知"请输入密码"，
+      // 不知道到底缺什么。分开写，一眼就知道该看哪个框。
+      if (!this.loginForm.username) {
+        this.loginError = '请输入用户名';
+        if (this.$refs.loginUser) this.$refs.loginUser.focus();
+        return;
+      }
+      if (!this.loginForm.password) {
+        this.loginError = '密码框读到的是空值，请点进密码框重新输入';
+        if (this.$refs.loginPass) this.$refs.loginPass.focus();
         return;
       }
 
