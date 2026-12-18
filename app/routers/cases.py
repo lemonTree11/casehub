@@ -110,6 +110,14 @@ def create_case(payload: CaseCreate, db: Session = Depends(get_db)):
 # ========== 3. 详情 ==========
 @router.get("/{case_id}", response_model=CaseOut, summary="用例详情")
 def get_case(case_id: int, db: Session = Depends(get_db)):
+    """
+    用例详情。
+
+    为什么"详情"和"列表"返回同一个 CaseOut：
+        列表里已经有全部字段了，详情没有额外信息。
+        分开建两套 schema（列表用精简版、详情用完整版）是列表字段很多、
+        详情还要额外拼关联数据时才值得做的事 —— 现在只有五张表，没必要。
+    """
     case = db.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")
@@ -119,6 +127,17 @@ def get_case(case_id: int, db: Session = Depends(get_db)):
 # ========== 4. 更新 ==========
 @router.patch("/{case_id}", response_model=CaseOut, summary="更新用例")
 def update_case(case_id: int, payload: CaseUpdate, db: Session = Depends(get_db)):
+    """
+    局部更新（PATCH 语义）：**只改请求里出现的字段**。
+
+    用 PATCH 而不是 PUT，是因为前端"编辑用例"这个表单经常只提交改过的几个框；
+    用 PUT 的语义（整份替换）就意味着没传的字段会被清空 ——
+    那是最容易丢数据的一种设计错误。
+
+    实现靠 payload.model_dump(exclude_unset=True)：
+    exclude_unset 区分"字段没传"（不在 dict 里）和"传了空值"（值是 None/""），
+    前者跳过、后者照写。
+    """
     case = db.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")
@@ -138,6 +157,17 @@ def update_case(case_id: int, payload: CaseUpdate, db: Session = Depends(get_db)
 # ========== 5. 删除 ==========
 @router.delete("/{case_id}", status_code=204, summary="删除用例")
 def delete_case(case_id: int, db: Session = Depends(get_db)):
+    """
+    删用例。
+
+    连带删掉它的执行历史 —— 这里没写任何删除子表的代码，靠的是
+    models.py 里 Case.executions 上的 cascade="all, delete-orphan"：
+    SQLAlchemy 在删父对象时会把子对象一并删掉（ORM 级联，不是数据库外键级联）。
+
+    为什么执行历史敢跟着删：
+        executions.case_id 是 NOT NULL + 外键，历史记录脱离用例没有意义；
+        而"环境删了历史还要留"才需要副本（env_id + env_name），两者标准不同。
+    """
     case = db.get(Case, case_id)
     if not case:
         raise HTTPException(status_code=404, detail="用例不存在")

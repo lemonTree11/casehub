@@ -41,6 +41,7 @@ def _make_user(username: str, password: str = "pass1234") -> int:
 
 
 def _make_project_with_case(client, n: int = 1) -> tuple[dict, list[dict]]:
+    """建一个项目 + n 条用例，返回（项目, 用例列表）。批量执行类测试的标准前提。"""
     project = client.post("/api/projects", json={"name": f"操作人项目-{n}"}).json()
     cases = []
     for i in range(n):

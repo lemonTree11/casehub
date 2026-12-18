@@ -95,6 +95,16 @@ target_metadata = Base.metadata
 # 用途：手里只有 SQL 脚本、没有库权限时（比如让 DBA 审核），
 # 用 alembic upgrade head --sql 生成一份可人工检查的 SQL。
 def run_migrations_offline() -> None:
+    """
+    离线模式：不连数据库，只把要执行的 SQL 打印到屏幕上。
+
+    什么时候用：
+        `alembic upgrade head --sql > migrate.sql` —— 拿到一段可以直接交给人审的 SQL，
+        或者在"没有库权限、只能把脚本交给 DBA"的环境里用。
+    和在线模式的区别只有两点：
+        1. 不需要真实连接（context 只拿 url）
+        2. literal_binds=True —— 参数直接写进 SQL 文本，而不是 %(name)s 占位符
+    """
     context.configure(
         url=DATABASE_URL,
         target_metadata=target_metadata,
@@ -110,6 +120,16 @@ def run_migrations_offline() -> None:
 # 四、在线模式：真连库，边比对边执行（日常用的就是这个）
 # ============================================================
 def run_migrations_online() -> None:
+    """
+    在线模式：真的连上数据库跑迁移（alembic upgrade / downgrade / check 都走这里）。
+
+    为什么用 NullPool：
+        迁移是一次性任务，跑完就退出。用连接池的话，进程结束时池里还挂着连接，
+        SQLite 上会表现为"文件被锁住删不掉"，MySQL 上表现为几个空闲连接要等超时。
+    为什么 render_as_batch=True：
+        SQLite 不支持 ALTER COLUMN，Alembic 只能用"建新表→拷数据→换名"来模拟；
+        MySQL 上这部分不会触发，留着没有副作用。
+    """
     # 借用 alembic.ini 里的 [alembic] 段建引擎，地址已被上面替换成真实地址
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),

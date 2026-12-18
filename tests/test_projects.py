@@ -254,6 +254,32 @@ def test_patch_missing_project(client):
     assert r.status_code == 404
 
 
+def test_patch_name_to_existing_name_is_409(client):
+    """
+    把项目 B 改成项目 A 已经叫的名字：409，不是 500。
+
+    【这条是 2026-12 补的，补之前是个真 bug】
+        新建项目会查重给 409，但 PATCH 没查。改成重名时数据库唯一约束抛
+        IntegrityError，一路冒到 FastAPI 就是 500 "Internal Server Error"。
+        用户看到 500 只会以为"服务挂了"，根本想不到是自己名字撞了。
+
+    顺便守第二个坑：**改描述不改名时不能误报 409**。
+        查重语句如果写成 `where(name == 新名字)` 而忘了 `id != 自己`，
+        那么"名字没变"也会被自己撞到，所有改名之外的 PATCH 全挂。
+    """
+    _create_project(client, "项目甲")
+    b = _create_project(client, "项目乙")
+
+    r = client.patch(f"/api/projects/{b['id']}", json={"name": "项目甲"})
+    assert r.status_code == 409
+    assert "已存在" in r.json()["detail"]
+
+    # 名字没变、只改描述：必须成功（排除自己那段逻辑对不对，全靠这后半条）
+    r2 = client.patch(f"/api/projects/{b['id']}", json={"name": "项目乙", "description": "改描述"})
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["description"] == "改描述"
+
+
 # ============================================================
 # 5. 删除
 # ============================================================

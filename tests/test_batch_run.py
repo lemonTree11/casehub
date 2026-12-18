@@ -116,6 +116,7 @@ def _make_project(client, n_cases: int, titles=None) -> tuple[dict, list[dict]]:
 
 
 def _make_env(client, name: str, base_url: str, is_default: bool = False, headers: str = "{}") -> dict:
+    """走接口建环境。批量执行要验证"环境透传到每条用例"，所以基本每个测试都要先有一个。"""
     r = client.post(
         "/api/environments",
         json={"name": name, "base_url": base_url, "is_default": is_default, "headers": headers},

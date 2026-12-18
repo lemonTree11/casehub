@@ -144,6 +144,15 @@ def create_project(payload: ProjectCreate, db: Session = Depends(get_db)):
 # 请求 GET /api/projects/5 → project_id=5（并且自动转成 int）
 @router.get("/{project_id}", response_model=ProjectOut, summary="项目详情")
 def get_project(project_id: int, db: Session = Depends(get_db)):
+    """
+    项目详情。
+
+    返回的 ProjectOut 里不带用例列表 —— 这是刻意的：
+        项目详情和"这个项目下的用例"是两个资源，各走各的接口
+        （/api/projects/{id} 和 /api/cases?project_id=...）。
+        塞在一起的话，一个 200 条用例的项目，每点开一次详情就要传一遍全部用例；
+        而且用例那一侧有分页、有搜索，硬拼进来反而没法复用。
+    """
     # db.get(模型, 主键值) 是最直接的按主键查询，比 select(...).where(...) 更短
     project = db.get(Project, project_id)
     if not project:
@@ -158,18 +167,37 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
 # 对"改个描述"这种场景，PATCH 更合适，也不会误伤别的字段。
 @router.patch("/{project_id}", response_model=ProjectOut, summary="更新项目")
 def update_project(project_id: int, payload: ProjectUpdate, db: Session = Depends(get_db)):
+    """
+    局部更新项目（PATCH 语义，只改传了的字段）。
+
+    改名时重新查重（和新建项目一致）：name 上有唯一约束，
+    不查的话撞名会让 db.commit() 抛 IntegrityError → 500，
+    前端看到"服务器内部错误"，根本不知道是自己名字撞了。
+    查重时用 Project.id != project_id 把自己排除掉 —— 不然改描述不改名也会 409。
+    """
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+
+    data = payload.model_dump(exclude_unset=True)
+
+    # 只有"这次请求确实要改名字"才查重，且要排除自己
+    new_name = data.get("name")
+    if new_name is not None and new_name != project.name:
+        clash = db.scalar(
+            select(Project).where(Project.name == new_name, Project.id != project_id)
+        )
+        if clash:
+            raise HTTPException(status_code=409, detail=f"项目名 {new_name} 已存在")
 
     # model_dump(exclude_unset=True) 是 PATCH 的关键：
     #   它只返回"请求里确实带了"的字段。
     #   比如只传 {"description": "新描述"}，这里就只得到 {"description": "新描述"}，
     #   不会把 name=None 也带进来（否则 name 会被改成 None，直接违反非空约束）。
     #
-    # setattr 逐个赋值到 ORM 对象上，SQLAlchemy 会发现属性变了，
+    # 逐个赋值到 ORM 对象上，SQLAlchemy 会发现属性变了，
     # commit 时只 UPDATE 变化的列。
-    for field, value in payload.model_dump(exclude_unset=True).items():
+    for field, value in data.items():
         setattr(project, field, value)
 
     db.commit()
@@ -181,6 +209,19 @@ def update_project(project_id: int, payload: ProjectUpdate, db: Session = Depend
 # status_code=204：删除成功没有响应体（No Content），这是 REST 规范
 @router.delete("/{project_id}", status_code=204, summary="删除项目")
 def delete_project(project_id: int, db: Session = Depends(get_db)):
+    """
+    删项目 —— 连带删掉它下面所有用例，以及用例的执行历史。
+
+    这里没有一句删子表的代码，全靠 models.py 里的 ORM 级联：
+        Project.cases  cascade="all, delete-orphan"
+        Case.executions cascade="all, delete-orphan"
+    SQLAlchemy 会把整棵子树一起删（先子后父，顺序它自己算）。
+
+    【为什么用 ORM 级联而不是数据库 ON DELETE CASCADE】
+        数据库级联更"硬"，但 SQLite 默认不开外键约束（PRAGMA foreign_keys 默认 OFF），
+        同一个模型在两种库上行为会不一样 —— 那是最难查的一类差异。
+        ORM 级联由 Python 侧执行，换库不改行为，代价是删大项目会多几条 SQL。
+    """
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")

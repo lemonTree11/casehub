@@ -2,9 +2,11 @@
 
 [![Tests](https://github.com/lemonTree11/casehub/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/lemonTree11/casehub/actions/workflows/test.yml)
 
-一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
+一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库默认 SQLite（可切 MySQL）。
 
-当前进度：**后端功能完整 + 前端页面可用 + 登录鉴权已上线 + 批量执行已异步化 + 执行记录已记操作人 + 204 条自动化测试全绿**，24 个接口 100% 覆盖。
+当前状态：**功能开发已完结（v1）**。24 个接口、205 条自动化测试、登录鉴权、异步批量执行、执行记录记操作人、Alembic 迁移、MySQL 兼容性验证、CI 双库并行，全部完成。
+
+**想学这个项目，从 `学习笔记.md` 开始** —— 那里有一条 7 阶段的学习路线（每个阶段都写清"读哪几个文件、动手做什么、能回答什么问题才算学会"）。README 是查手册用的，学习笔记是带路的。
 
 ---
 
@@ -309,7 +311,7 @@ $env:CASEHUB_TEST_DATABASE_URL="mysql+pymysql://casehub:casehub123@127.0.0.1:330
 
 `tests/conftest.py` 会读这个变量：设了就用你给的库（**库名必须带 `test`**，有安全阀拦着），没设就还是"临时目录 + SQLite + 跑完删掉"。两种模式共用同一套测试，不用改任何用例代码。
 
-实测结果：**204 条全绿**（MySQL 上约 140 秒，比 SQLite 的 43 秒慢，因为每条测试都要 drop/create 五张表）。
+实测结果：**205 条全绿**（MySQL 上约 140 秒，比 SQLite 的 43 秒慢，因为每条测试都要 drop/create 五张表）。
 
 ### MySQL 暴露出的两个真问题（这才是跑这一遍的价值）
 
@@ -365,7 +367,7 @@ $env:CASEHUB_TEST_DATABASE_URL="mysql+pymysql://casehub:casehub123@127.0.0.1:330
 
 ## 自动化测试
 
-24 个接口 + 执行引擎全部有覆盖，共 **204 条**，全量跑完约 41 秒。
+24 个接口 + 执行引擎全部有覆盖，共 **205 条**，全量跑完约 41 秒。
 
 ### 怎么跑
 
@@ -398,8 +400,8 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 | job | 环境 | 干什么 | 耗时 |
 |---|---|---|---|
-| `SQLite / ubuntu` | 纯净 Ubuntu，不装数据库 | 跑完整 204 条（临时 SQLite） | 约 1 分钟 |
-| `MySQL 8.0 / ubuntu` | 额外起一个 `mysql:8.0` 容器 | 同样 204 条跑在真 MySQL 上；再在一个**空库**上跑 `alembic upgrade head` + `alembic check` | 约 3–4 分钟 |
+| `SQLite / ubuntu` | 纯净 Ubuntu，不装数据库 | 跑完整 205 条（临时 SQLite） | 约 1 分钟 |
+| `MySQL 8.0 / ubuntu` | 额外起一个 `mysql:8.0` 容器 | 同样 205 条跑在真 MySQL 上；再在一个**空库**上跑 `alembic upgrade head` + `alembic check` | 约 3–4 分钟 |
 
 看结果去仓库的 **Actions** 标签页，两个 job 各一个绿勾；红了点进去能直接看到是"代码问题"还是"只有 MySQL 才炸"。失败还能下载 `pytest-report-sqlite` / `pytest-report-mysql` 两个 artifact（JUnit XML）。
 
@@ -415,7 +417,7 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 |---|---|---|
 | `test_health.py` | 4 | 服务活着、页面能打开、**测试库确实是隔离的** |
 | `test_auth.py` | 30 | **不登进不来**、签名/过期/停用全拦、用户名枚举防护、`alg=none` 伪造 |
-| `test_projects.py` | 14 | PATCH 只改传了的字段、删项目连带删用例、重名 409 |
+| `test_projects.py` | 15 | PATCH 只改传了的字段、删项目连带删用例、重名 409（**改名撞名也必须是 409 不是 500**） |
 | `test_cases.py` | 17 | 三条件叠加筛选、PATCH 不能把用例挪到别的项目、headers 允许任何字符串 |
 | `test_environments.py` | 19 | **全局只有一个默认环境**、删环境后历史记录仍可读 |
 | `test_execute.py` | 14 | 单条执行的环境传递、失败也落库、执行历史只返回自己的 |
@@ -443,7 +445,7 @@ import 完成后立刻检查 `engine.url`，一旦发现不包含 `casehub_test_
 **第三道：每个测试重建表**
 `clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`，然后补建默认管理员（`drop_all` 会把 admin 一起删掉，不补的话所有测试都会因登录失败而挂）。
 这样第 2 条测试永远看不到第 1 条留下的数据，不用去猜"上一条到底插了几条"。
-SQLite 删除重建空表是毫秒级，204 条约 41 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
+SQLite 删除重建空表是毫秒级，205 条约 41 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
 
 跑完测试后可以顺手核对一下生产库有没有被动过：
 
@@ -534,13 +536,13 @@ db.add(record); db.commit()
 - `insert into users` 前忘了 `create_all` 不会改已有表 —— 新增 `users` 是**建新表**，所以不用迁移；但以后给 `users` 加列就必须 ALTER
 - JWT 的 `sub` 必须是**字符串**。传 `int` 时 PyJWT 校验会报 `Subject must be a string`，token 直接作废
 - `bcrypt` 只认前 72 字节，超长部分静默丢弃。所以登录接口在 Pydantic 层就把密码限制到 72 字符
-- 测试里每条用例都走一次登录，`rounds=12` 会让 204 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
+- 测试里每条用例都走一次登录，`rounds=12` 会让 205 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
 
 ## 下一阶段计划
 
 已完成：
 
-- ✅ **pytest 自动化测试**：204 条，独立测试库 + 依赖覆盖，24 个接口全覆盖
+- ✅ **pytest 自动化测试**：205 条，独立测试库 + 依赖覆盖，24 个接口全覆盖
 - ✅ **列表分页**：三个列表接口统一分页结构，前端带翻页条
 - ✅ **用例搜索与筛选**：标题关键词（防抖 300ms）+ 优先级下拉，翻页时保留条件
 - ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
@@ -548,7 +550,7 @@ db.add(record); db.commit()
 - ✅ **Alembic 迁移**：表结构版本化，baseline + 自动生成，`alembic check` 保证模型和库一致
 - ✅ **批量执行异步化**：POST 返回 202 + `run_id`，后台线程跑，前端 0.8 秒轮询一次进度条
 - ✅ **执行记录记操作人**：`executions` 加 `user_id + username`（第三个迁移），单条与批量两条链路都写对
-- ✅ **MySQL 兼容性验证**：只切 URL + 一条环境变量让全量测试跑在 MySQL 上，204 条全绿；顺带揪出两条只有 MySQL 才暴露的问题（见「换 MySQL」一节）
+- ✅ **MySQL 兼容性验证**：只切 URL + 一条环境变量让全量测试跑在 MySQL 上，205 条全绿；顺带揪出两条只有 MySQL 才暴露的问题（见「换 MySQL」一节）
 
 待做（按建议顺序）：
 
@@ -556,6 +558,24 @@ db.add(record); db.commit()
 2. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库（`test_operator.py` 里就是直接往库里插了个 alice）
 3. 任务状态落库（`runs` 表）+ 队列 —— 目前任务只存进程内存，重启就丢，也不支持多 worker
 4. 数据搬家（真要把 SQLite 的存量数据迁到 MySQL 时才需要，现阶段的库是空的，不着急）
+
+## 项目状态：v1 完结
+
+**做完的（可交付）**：
+
+| 能力 | 状态 |
+|---|---|
+| 用例管理：项目 / 用例 / 环境三层 CRUD | ✅ 24 个接口，全部分页一致、PATCH 局部更新 |
+| 执行：单条同步 + 项目批量异步（202 + 轮询） | ✅ 带进度条、逐条落库、记操作人与环境副本 |
+| 鉴权：JWT + bcrypt，前端登录遮罩与 401 兜底 | ✅ 三组业务路由全保护 |
+| 统计：项目通过率 + 7 天趋势 | ✅ 口径分清"最新一次"与"当天全部" |
+| 质量：205 条自动化测试 + 双库 CI | ✅ SQLite 41 秒 / MySQL 140 秒，全绿 |
+| 结构管理：Alembic 三个迁移 | ✅ `alembic check` 两库都干净 |
+| 换库：只切 `CASEHUB_DATABASE_URL` | ✅ MySQL 8.0 实测通过 |
+
+**没做、属于 v2 的**（清单见上一节"待做"）：日志、`.env`、Docker、用户管理页、任务落库、数据搬家。
+
+**怎么读这份代码**：看 `学习笔记.md` 的「四、学习路线：7 个阶段」—— 按依赖顺序排的，每阶段都有"读哪几个文件 → 动手改什么 → 能回答什么问题"。
 
 ## 批量执行为什么是异步的
 

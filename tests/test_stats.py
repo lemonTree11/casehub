@@ -92,6 +92,14 @@ def _add_execution(db, case_id: int, passed: bool, at: datetime | None = None) -
 # 一、边界
 # ============================================================
 def test_stats_project_not_found(client):
+    """
+    统计一个不存在的项目：404，而不是"通过率 0%"。
+
+    【为什么这条不能省】
+        统计接口最容易写成"查不到数据就返回 0"，
+        那样前端会显示"这个项目通过率 0%，红一片"，用户以为全挂了，
+        实际是项目 id 错了。404 才说得清。
+    """
     r = client.get("/api/projects/9999/stats")
 
     assert r.status_code == 404

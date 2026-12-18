@@ -282,6 +282,13 @@ def test_list_cases_newest_first(client):
 # 3. 详情
 # ============================================================
 def test_get_case_detail(client):
+    """
+    详情接口拿到的是"刚建的那一条"，且字段值原样返回。
+
+    这条看着废话，但它顺带守住了两件容易坏的事：
+        1. 路径 /api/cases/{id} 没被 /api/cases/{id}/execute 之类的兄弟路由抢走
+        2. CaseOut 里至少 title 这个必填字段确实映射对了（改 schema 时最容易接错字段）
+    """
     pid = _create_project(client)
     created = _create_case(client, pid, title="详情用例")
 
@@ -292,6 +299,14 @@ def test_get_case_detail(client):
 
 
 def test_get_case_not_found(client):
+    """
+    查不存在的用例要 404，且 detail 是一句人话。
+
+    为什么要断言 detail 文案：
+        前端"删除后点历史"这类场景会把 detail 直接弹给用户看。
+        如果有人把它改成英文异常栈（比如直接把 SQLAlchemy 的 NoResultFound 抛出去），
+        这条会立刻红。
+    """
     r = client.get("/api/cases/9999")
 
     assert r.status_code == 404
@@ -346,6 +361,13 @@ def test_patch_case_cannot_move_between_projects(client):
 
 
 def test_patch_case_not_found(client):
+    """
+    改一个不存在的用例要 404，不能 500，也不能"悄悄成功"。
+
+    "悄悄成功"是指某些实现在 update 时先 setattr 再查，对象是 None 就会抛 AttributeError → 500；
+    更阴的是先 commit 再判断，最后返回 200 但库里什么都没有。
+    这条测试保证实现走的是"先取对象、没有就 404"这条路。
+    """
     r = client.patch("/api/cases/9999", json={"title": "随便"})
 
     assert r.status_code == 404
@@ -355,6 +377,14 @@ def test_patch_case_not_found(client):
 # 5. 删除：连带删执行历史
 # ============================================================
 def test_delete_case(client):
+    """
+    删除成功要 204 且**响应体为空**，删完再查是 404。
+
+    【为什么连 r.text == "" 都要断言】
+        204 No Content 的规范要求没有响应体。如果哪天有人给它加个
+        `return {"ok": True}`，状态码还是 204，浏览器/axios 却可能拿到半截 body，
+        前端 fetch 解析会报错。这条断言就是防这个。
+    """
     pid = _create_project(client)
     created = _create_case(client, pid)
 

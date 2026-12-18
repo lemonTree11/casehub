@@ -121,6 +121,7 @@ def _create_case(client, **overrides) -> dict:
 
 
 def _create_env(client, name: str, base_url: str, is_default: bool = False, headers: str = "{}") -> dict:
+    """走接口建一个环境，返回响应体。执行类测试基本都要先有个环境才有 base_url。"""
     r = client.post(
         "/api/environments",
         json={"name": name, "base_url": base_url, "is_default": is_default, "headers": headers},
@@ -332,6 +333,13 @@ def test_executions_empty(client):
 
 
 def test_executions_case_not_found(client):
+    """
+    查一个不存在用例的执行历史：404。
+
+    为什么要 404 而不是"返回空数组"：
+        空数组会被前端理解成"这条用例还没跑过"，而实际是"这条用例不存在"。
+        两种情况下用户该做的事完全不同（前者去点执行，后者去刷新列表）。
+    """
     r = client.get("/api/cases/9999/executions")
 
     assert r.status_code == 404

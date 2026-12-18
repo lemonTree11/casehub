@@ -185,6 +185,12 @@ def test_list_environments_ordered_by_id(client):
 
 
 def test_get_environment_detail(client):
+    """
+    环境详情返回刚建的那条。
+
+    环境是"执行时的上下文"，前端编辑环境时会先拉一次详情填表单，
+    所以这条同时守住"列表字段和详情字段一致"（同一个 EnvironmentOut）。
+    """
     env = _create_env(client, "详情环境")
 
     r = client.get(f"/api/environments/{env['id']}")
@@ -194,6 +200,9 @@ def test_get_environment_detail(client):
 
 
 def test_get_environment_not_found(client):
+    """
+    查不存在的环境：404 + 中文 detail（前端会直接把这句话弹出来）。
+    """
     r = client.get("/api/environments/9999")
 
     assert r.status_code == 404
@@ -274,6 +283,9 @@ def test_patch_default_true_when_already_default(client):
 
 
 def test_patch_not_found(client):
+    """
+    改不存在的环境：404，不是 500（实现必须先取对象再赋值）。
+    """
     r = client.patch("/api/environments/9999", json={"name": "随便"})
 
     assert r.status_code == 404
@@ -294,6 +306,12 @@ def test_delete_environment(client):
 
 
 def test_delete_not_found(client):
+    """
+    删不存在的环境：404。
+
+    和"删已存在的环境"是两条不同的代码路径（一个有对象、一个没有），
+    少测一条就等于有一半的分支没被走过。
+    """
     r = client.delete("/api/environments/9999")
 
     assert r.status_code == 404

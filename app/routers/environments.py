@@ -78,6 +78,18 @@ def list_environments(
 # ========== 2. 新建 ==========
 @router.post("", response_model=EnvironmentOut, status_code=201, summary="新建环境")
 def create_environment(payload: EnvironmentCreate, db: Session = Depends(get_db)):
+    """
+    新建环境。
+
+    两件事要按顺序做：
+        1. 先查重名（给 409 这种"说得清"的错，而不是让数据库抛 IntegrityError → 500）
+        2. 如果这个环境被设成默认，把别人的默认取消掉（全局只能有一个默认）
+
+    第 2 步里那个 db.flush() 是这类代码的经典陷阱：
+        db.add() 只是把对象放进会话，env.id 还是 None；
+        _clear_other_defaults 需要"排除自己"，没有 id 就排不掉。
+        flush 会把 INSERT 真正发出去（但不提交事务），此时 id 才可用。
+    """
     # 先查重名，给清晰的 409
     if db.scalar(select(Environment).where(Environment.name == payload.name)):
         raise HTTPException(status_code=409, detail=f"环境名 {payload.name} 已存在")
@@ -99,6 +111,13 @@ def create_environment(payload: EnvironmentCreate, db: Session = Depends(get_db)
 # ========== 3. 详情 ==========
 @router.get("/{env_id}", response_model=EnvironmentOut, summary="环境详情")
 def get_environment(env_id: int, db: Session = Depends(get_db)):
+    """
+    环境详情。
+
+    单独提供这个接口主要是给"编辑环境"那个弹窗用：
+        打开弹窗要拿到当前值（含 headers 原文），列表里的 EnvironmentOut 其实也够用，
+        但保持"资源有地址"的一致性更省心（将来要做分享链接，直接就有）。
+    """
     env = db.get(Environment, env_id)
     if not env:
         raise HTTPException(status_code=404, detail="环境不存在")
@@ -108,6 +127,14 @@ def get_environment(env_id: int, db: Session = Depends(get_db)):
 # ========== 4. 更新 ==========
 @router.patch("/{env_id}", response_model=EnvironmentOut, summary="更新环境")
 def update_environment(env_id: int, payload: EnvironmentUpdate, db: Session = Depends(get_db)):
+    """
+    局部更新环境（PATCH 语义，只改传了的字段）。
+
+    这里有个容易写错的分支：只有"这次请求里确实带了 is_default=True"
+    才去清别人的默认。如果写成 `if env.is_default:`（改完后的值），
+    那么一个本来就是默认的环境，每次改名都会触发一次多余的全表 UPDATE ——
+    功能上看不出问题，但会让"默认环境"这一列的写放大，也容易在并发下互相踩。
+    """
     env = db.get(Environment, env_id)
     if not env:
         raise HTTPException(status_code=404, detail="环境不存在")
@@ -131,6 +158,14 @@ def update_environment(env_id: int, payload: EnvironmentUpdate, db: Session = De
 # ========== 5. 删除 ==========
 @router.delete("/{env_id}", status_code=204, summary="删除环境")
 def delete_environment(env_id: int, db: Session = Depends(get_db)):
+    """
+    删环境。
+
+    **不会**连带删执行历史，这是刻意的：executions 里存了 env_id + env_name 副本，
+    环境没了历史仍能显示"当时用的是哪个环境"。
+    代价是历史里的 env_id 可能指向一个不存在的行 —— 所以查询历史时绝不能 join environments，
+    只能读副本字段（test_environments.py 里有一条测试专门守这件事）。
+    """
     env = db.get(Environment, env_id)
     if not env:
         raise HTTPException(status_code=404, detail="环境不存在")
