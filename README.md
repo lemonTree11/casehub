@@ -392,24 +392,24 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 **PyCharm 里跑**：`Settings → Tools → Python Integrated Tools → Testing → Default test runner` 改成 **pytest**，然后右键 `tests` 目录 → `Run 'pytest in tests'`。不改成 pytest 的话，PyCharm 会用 unittest 方式去跑，出现"找不到测试"的情况。
 
-### CI：每次 push 自动跑
+### CI：每次 push 自动跑两遍
 
-`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 204 条测试。
+`.github/workflows/test.yml` 配了两个 job，往 `main` 推代码时**并行**跑：
 
-看结果去仓库的 **Actions** 标签页，或直接点 README 顶部那个 badge。绿色说明全过，红色点进去能看到具体哪条挂了、挂在哪一行。失败时还能下载 `pytest-report` 这个 artifact（JUnit XML 格式）。
+| job | 环境 | 干什么 | 耗时 |
+|---|---|---|---|
+| `SQLite / ubuntu` | 纯净 Ubuntu，不装数据库 | 跑完整 204 条（临时 SQLite） | 约 1 分钟 |
+| `MySQL 8.0 / ubuntu` | 额外起一个 `mysql:8.0` 容器 | 同样 204 条跑在真 MySQL 上；再在一个**空库**上跑 `alembic upgrade head` + `alembic check` | 约 3–4 分钟 |
 
-首次推送后如果 Actions 没运行，去 **Settings → Actions → General** 确认允许执行。私有仓库每月免费 2000 分钟，这个项目一次约 1 分钟，够用。
+看结果去仓库的 **Actions** 标签页，两个 job 各一个绿勾；红了点进去能直接看到是"代码问题"还是"只有 MySQL 才炸"。失败还能下载 `pytest-report-sqlite` / `pytest-report-mysql` 两个 artifact（JUnit XML）。
 
-**为什么只跑 Linux**：本机是 Windows，日常开发本来就一直在 Windows 上验证；CI 补的是"换到 Linux 还能不能跑"这块盲区。想同时跑 Windows，只改工作流里两处：
+**为什么是两个独立 job 而不是 matrix**：service（MySQL 容器）是 job 级配置，matrix 里没法只给一个分支开，SQLite 那条也会白起一个 MySQL；而且 GitHub 的 Windows runner **不支持 service container**，将来加 Windows 时 MySQL 那条也只能留在 Linux。分开写，红绿一眼看清。
 
-```yaml
-strategy:
-  matrix:
-    os: [ubuntu-latest, windows-latest]
-runs-on: ${{ matrix.os }}
-```
+**为什么 MySQL 那条要多验一次迁移**：测试用 `drop_all + create_all` 建表（以模型为准），真实上线用 `alembic upgrade head`（以迁移脚本为准）。两条路的 DDL 不一样，只测前者等于没验迁移 —— "测试全绿、上线建表失败"就是这么来的。
 
-建议先让 Linux 单跑绿了再加 —— 一次只引入一个变量，红了才好定位是代码问题还是系统差异。
+**为什么只跑 Linux**：本机是 Windows，日常开发本来就一直在 Windows 上验证；CI 补的是"换到 Linux 还能不能跑"这块盲区。想同时跑 Windows，给 job 加 `strategy: matrix: os: [ubuntu-latest, windows-latest]` + `runs-on: ${{ matrix.os }}`（MySQL 那条加不了，见上）。
+
+建议一次只引入一个变量 —— 先让 Linux 单跑绿了再加系统，红了才好定位是代码问题还是系统差异。
 
 | 文件 | 条数 | 重点守的东西 |
 |---|---|---|

@@ -1,45 +1,45 @@
 # ============================================================
-# GitHub Actions 工作流：每次往 main 推代码，自动跑一遍全部测试
+# GitHub Actions 工作流：每次往 main 推代码，自动跑两遍全量测试
+#   job 1  测试跑在 SQLite 上（快，日常主路径）
+#   job 2  测试跑在真的 MySQL 8.0 上（慢，防"只有 MySQL 才炸"的那类问题）
 # ============================================================
 #
-# 【它到底做什么】
-#    GitHub 上有一批"随时可用的虚拟机"。这个文件告诉它：
-#    "只要 main 分支有新提交，就开一台机器，把我的项目拉下来、
-#     装依赖、跑 pytest，然后告诉我结果。"
+# 【为什么要有第二个 job（2026-12 加）】
+#    本地已经验证过 MySQL 能跑，但"验证过一次"和"以后每次都不许坏"是两件事。
+#    换库这件事最容易出的问题不是报错，而是**语义悄悄变了**：
+#    同一条 SQL 在 SQLite 上合法、在 MySQL 上非法（比如插一个指向不存在用例的
+#    case_id —— SQLite 默认不检查外键，MySQL 立刻 1452）。
+#    这种东西手工点页面永远看不出来，只有让测试真的在 MySQL 上跑一遍才会露出来。
+#    加进 CI 之后，以后谁写了"只在 SQLite 成立"的 SQL，push 上去就红。
 #
-#    结果是仓库首页提交记录旁边出现：
-#        ✅ 绿勾 = 142 条全过
-#        ❌ 红叉 = 有测试挂了，点进去能看到哪一条、哪一行
+# 【为什么是两个独立 job，而不是 matrix】
+#    看起来 matrix 更"优雅"（db: [sqlite, mysql]），但有三个实际问题：
+#      1. service（MySQL 容器）是**job 级**配置，matrix 里没法只给其中一个分支开，
+#         结果 SQLite 那个 job 也会白起一个 MySQL，白等 20 秒。
+#      2. 两个 job 的步骤本来就不一样（MySQL 要多一步"等库起来"、多一步"空库跑迁移"），
+#         硬塞进 matrix 就要写一堆 if: matrix.db == 'mysql'，比分开写更难读。
+#      3. GitHub 的 **Windows runner 不支持 service container**，
+#         将来想加 Windows 时，MySQL 那条也只能在 Linux 上跑。
+#    两个 job 分开写，各自看各自的绿勾，红了立刻知道是"代码问题"还是"MySQL 问题"。
 #
-# 【为什么只跑 Linux，不跑 Windows】
-#    本机是 Windows，日常开发时其实已经一直在 Windows 上验证了。
-#    CI 补的是另一块盲区：代码换到 Linux 上还能不能跑。
-#    这个项目真踩过一个只在 Windows 出现的坑（SQLAlchemy 连接池不释放时
-#    Windows 锁住 .db 文件导致删不掉），Linux 上永远不会发生。
+# 【为什么要 service container，而不是"装一个 MySQL"】
+#    service container 是 GitHub 给 job 配的"旁边再开一个容器"，job 结束后自动销毁。
+#    里面的 MySQL 是官方镜像，起好就能连，不用写 apt install、不用配 my.cnf。
+#    代价是每次都要等它启动（约 15-25 秒），所以放在独立的 job 里，不拖慢 SQLite 那条。
 #
-#    跑绿之后想加 Windows，只需要改下面两行（文件末尾有说明）：
-#        runs-on: ubuntu-latest
-#    变成
-#        strategy:
-#          matrix:
-#            os: [ubuntu-latest, windows-latest]
-#        runs-on: ${{ matrix.os }}
-#
-# 【为什么不需要装数据库、不需要起服务】
-#    测试用的是 SQLite（Python 自带），不是 MySQL，所以不用装任何数据库服务。
-#    测试走的是 Starlette 的 TestClient —— 它在进程内直接把请求递给 app，
-#    不开端口、不监听 8000，所以也不用先跑 uvicorn。
-#    整个流程就是"装 Python 依赖 → 跑 pytest"，没有第三步。
+# 【为什么测试不需要先起 uvicorn】
+#    测试走 Starlette 的 TestClient —— 它在进程内直接把请求递给 app，不开端口、不监听。
+#    所以整个流程还是"装依赖 → 跑 pytest"，MySQL 只是被连的对象，不是被测的服务。
 
 name: Tests
 
 # ---- 什么时候触发 ----
 on:
   push:
-    branches: [main]        # 往 main 推代码时（你现在的工作方式，每次 push 都会跑）
+    branches: [main]        # 往 main 推代码时
   pull_request:
-    branches: [main]        # 有人对 main 开 PR 时（现在单人开发用不到，将来协作有用）
-  workflow_dispatch:        # 允许在网页上手动点 "Run workflow" 按钮触发一次
+    branches: [main]        # 有人对 main 开 PR 时（单人开发用不到，将来协作有用）
+  workflow_dispatch:        # 允许在网页上手动点 "Run workflow" 触发一次
 
 # ---- 并发控制 ----
 concurrency:
@@ -49,56 +49,159 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    # ubuntu-latest 是 GitHub 提供的 Linux 虚拟机，用完即毁，不花钱
+  # ============================================================
+  # job 1：SQLite（默认路径，最快，每次必跑）
+  # ============================================================
+  sqlite:
+    name: SQLite / ubuntu
     runs-on: ubuntu-latest
 
-    # 保险丝：万一卡住（比如依赖下载卡死），10 分钟自动判失败，不会一直挂着
+    # 保险丝：万一卡住 10 分钟自动判失败，不会一直挂着
     timeout-minutes: 10
 
     steps:
-      # ---- 1. 把仓库代码拉到虚拟机上 ----
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ---- 2. 装 Python ----
       - name: Set up Python 3.13
         uses: actions/setup-python@v5
         with:
-          # 必须写死 3.13。不写的话会用虚拟机自带的版本，
-          # 可能和本地 3.13.17 差一个大版本，SQLAlchemy 这类库的行为会有细微差异
+          # 必须写死 3.13，和本地 3.13.17 对齐。
+          # 不写会用 runner 自带版本，SQLAlchemy 这类库跨大版本行为会有细微差异
           python-version: "3.13"
-
-          # 缓存 pip 下载的包。requirements.txt 没变就直接复用上次的缓存，
-          # 第二次开始能从 40 秒缩到 10 秒左右
           cache: pip
 
-      # ---- 3. 装依赖 ----
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # ---- 4. 打印环境信息 ----
-      # 只为了出问题时能一眼看到"当时是什么版本"，排查省事
       - name: Show environment
         run: |
           python --version
           pip list
 
-      # ---- 5. 跑测试（核心）----
-      - name: Run tests
-        # --junitxml 额外生成一份 XML 格式的报告，失败时能下载下来看
-        # 其余参数（-v / --tb=short）已经写在 pytest.ini 里了，这里不用重复
-        run: python -m pytest --junitxml=test-results.xml
+      - name: Run tests (SQLite)
+        # 不设 CASEHUB_TEST_DATABASE_URL，conftest.py 就自动走"临时目录 + SQLite"
+        run: python -m pytest --junitxml=test-results-sqlite.xml
 
-      # ---- 6. 上传报告 ----
-      # if: always() 表示"不管成功失败都执行"。
-      # 只在失败时上传是不够的 —— 有时候你想看成功那次各条测试的耗时分布。
+      - name: Upload test report
+        if: always()      # 成功也上传，方便看各条耗时
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-report-sqlite
+          path: test-results-sqlite.xml
+          if-no-files-found: ignore
+
+  # ============================================================
+  # job 2：真 MySQL 8.0（慢一点，但能挡住"只在 MySQL 炸"的 SQL）
+  # ============================================================
+  mysql:
+    name: MySQL 8.0 / ubuntu
+    runs-on: ubuntu-latest
+
+    # 比 SQLite 那条宽松：MySQL 上每条测试都要 drop/create 五张表，
+    # 本地实测 140 秒（SQLite 是 43 秒），CI 上还会再慢一些
+    timeout-minutes: 15
+
+    services:
+      mysql:
+        # 用 8.0，和本机装的 8.0.44 同大版本。别用 latest —— latest 已经跳到 8.4/9.x，
+        # 认证插件默认值变了，会因为"和本地环境不一致"带来无谓的红灯
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          # 允许 root 从容器外部连（runner 是从 127.0.0.1 连进来的，不是容器内部）
+          MYSQL_ROOT_HOST: "%"
+          # 镜像会自动建这个库 + 这个用户，并把库的全部权限给它
+          MYSQL_DATABASE: casehub_test
+          MYSQL_USER: casehub
+          MYSQL_PASSWORD: casehub123
+
+        ports:
+          - 3306:3306
+
+        options: >-
+          --default-authentication-plugin=mysql_native_password
+          --health-cmd="mysqladmin ping -h 127.0.0.1"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+        # 上面第一行 --default-authentication-plugin=mysql_native_password 不是可选项：
+        #   MySQL 8 默认用 caching_sha2_password（更安全），但 PyMySQL 走这种认证需要
+        #   额外的 cryptography 包，否则第一连就报 "cryptography is required for
+        #   sha256_password or caching_sha2_password auth methods"。
+        #   本机 my.ini 里也是同一个设置 —— CI 和本地保持一致，才不会出现
+        #   "本地能连、CI 连不上"这种最难查的差异。
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Wait for MySQL
+        # 为什么有了 health-check 还要等？
+        #   官方镜像启动分两个阶段：先起一个"只允许本地 socket"的临时实例初始化数据目录、
+        #   建库建用户，然后关掉、再用正常配置重启。health-check 有可能在"第二个阶段还没
+        #   完全对外"的时候就已经绿了，这时候连过去会 Connection refused。
+        #   与其赌，不如真的连一次：能建连接就继续，不能就等 2 秒再试，最多 60 秒。
+        run: |
+          for i in $(seq 1 30); do
+            if python -c "import pymysql; pymysql.connect(host='127.0.0.1', user='casehub', password='casehub123', database='casehub_test')" 2>/dev/null; then
+              echo "MySQL 已就绪（第 $i 次尝试）"
+              exit 0
+            fi
+            echo "等待 MySQL... 第 $i 次"
+            sleep 2
+          done
+          echo "MySQL 60 秒内没起来"
+          exit 1
+
+      - name: Run tests (MySQL)
+        # 这一行就是全部"切换"动作：conftest.py 看到这个变量就用外部库，
+        # 库名必须带 test（不带会被安全阀拦住，防止写进业务库）
+        env:
+          CASEHUB_TEST_DATABASE_URL: mysql+pymysql://casehub:casehub123@127.0.0.1:3306/casehub_test?charset=utf8mb4
+        run: python -m pytest --junitxml=test-results-mysql.xml
+
+      - name: Migrations on an empty MySQL database
+        # 单独再验一件事：**在一个全新的空库上跑 Alembic**。
+        #   测试用的是"drop_all + create_all"建表（模型为准），根本没走迁移脚本；
+        #   而真实上线是 `alembic upgrade head`（迁移脚本为准）。
+        #   两条路的 DDL 不一样（比如 server_default、batch_alter_table 的行为），
+        #   所以迁移必须单独验一遍，否则"测试全绿、上线建表失败"这种事一定会发生。
+        # 用 root 是因为 casehub 用户只被授权了 casehub_test 一个库。
+        env:
+          CASEHUB_DATABASE_URL: mysql+pymysql://root:root@127.0.0.1:3306/casehub_ci?charset=utf8mb4
+        run: |
+          python - <<'PY'
+          import pymysql
+          conn = pymysql.connect(host="127.0.0.1", user="root", password="root")
+          conn.cursor().execute(
+              "CREATE DATABASE IF NOT EXISTS casehub_ci "
+              "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+          )
+          conn.commit()
+          print("casehub_ci 已就绪")
+          PY
+          python -m alembic upgrade head
+          # check 用来确认"迁移跑完之后，库结构和模型完全一致"（应输出 No new upgrade operations）
+          python -m alembic check
+
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pytest-report
-          path: test-results.xml
+          name: pytest-report-mysql
+          path: test-results-mysql.xml
           if-no-files-found: ignore
