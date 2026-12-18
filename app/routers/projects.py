@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from .. import tasks
 from ..database import get_db
-from ..models import Case, Environment, Execution, Project
+from ..models import Case, Environment, Execution, Project, User
 from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from ..schemas import (
     Page,
@@ -220,6 +220,8 @@ def run_project(
     background: BackgroundTasks,
     env_id: int | None = Query(None, description="执行环境 id，不传则使用默认环境"),
     db: Session = Depends(get_db),
+    # 同上：router 级依赖只负责拦截，函数里要用"这个人是谁"还得自己声明一次
+    user: User = Depends(get_current_user),
 ):
     """
     把项目下的用例全跑一遍 —— 但**这次只负责"派活"，不负责"干完"**。
@@ -265,6 +267,12 @@ def run_project(
         total=len(case_ids),
         env_id=environment.id if environment else None,
         env_name=environment.name if environment else "",
+        # 【这里必须把 user 一起交给后台】
+        #   后台线程没有"请求上下文"，拿不到 Depends 注入的那个 User。
+        #   所以操作人必须在请求线程里取好、随任务登记过去 ——
+        #   不然后台写执行记录时只能填 NULL，历史里"谁跑的"永远空着。
+        user_id=user.id,
+        username=user.username,
     )
 
     # add_task 只是"登记一下，等响应发出去再执行"。

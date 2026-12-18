@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import Case, Environment, Execution, Project
+from ..models import Case, Environment, Execution, Project, User
 from ..pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, paginate
 from ..schemas import CaseCreate, CaseOut, CaseUpdate, ExecutionOut, Page
 from ..runner import execute_case as run_case
@@ -150,13 +150,19 @@ def delete_case(case_id: int, db: Session = Depends(get_db)):
 # 不会和上面的详情接口抢路由。
 #
 # 注意：这里是"同步阻塞"执行 —— 请求期间这个工作线程一直等着被测服务响应。
-# 单条跑够用；以后要做批量执行，得改成异步或丢后台任务，那是后面阶段的事。
+# 单条跑够用；批量执行走 projects.py 那个异步接口。
 @router.post("/{case_id}/execute", response_model=ExecutionOut, summary="执行用例")
 def execute_case_api(
     case_id: int,
     # 不传就用默认环境；传了就用指定的那个
     env_id: int | None = Query(None, description="执行环境 id，不传则使用默认环境"),
     db: Session = Depends(get_db),
+    # 【为什么要单独声明一次 get_current_user】
+    #   router 上的 dependencies=[Depends(get_current_user)] 只负责"拦住没登录的人"，
+    #   它拿到 User 对象后并不交给函数 —— 函数里想用这个人是谁，就得自己再声明一次。
+    #   FastAPI 有依赖缓存：同一个请求里 get_current_user 只执行一次，
+    #   第二次命中缓存，不会重复解 token、重复查库。
+    user: User = Depends(get_current_user),
 ):
     """
     跑一次真实请求，把结果落库，再把结果返回。
@@ -198,6 +204,9 @@ def execute_case_api(
         case_id=case.id,
         env_id=environment.id if environment else None,
         env_name=environment.name if environment else "",
+        # 谁跑的：id 用于将来做"按人筛选"，username 是名字快照用于直接显示
+        user_id=user.id,
+        username=user.username,
         passed=outcome["passed"],
         reason=outcome["reason"],
         expected_status=outcome["expected_status"],

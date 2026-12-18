@@ -223,6 +223,22 @@ class Execution(Base):
     # 正常为 NULL；异常时存类名，如 "ConnectError" / "TimeoutException"
     error: Mapped[str | None] = mapped_column(String(100), nullable=True)
 
+    # ---- 谁跑的 ----
+    # 【为什么存 id + 名字两份，而且都不设外键】
+    #   和上面的 env_id / env_name 是同一套理由：
+    #     1. 名字是"当时那一刻"的快照。用户以后改了名，历史记录仍显示当时的名字，
+    #        不会被"篡改历史"
+    #     2. 不设外键，是为了让"删用户"不会因为历史记录里还有引用而被阻挡，
+    #        也不会连带删掉执行历史
+    #   代价是可能存了一个已经不存在的 user_id —— 这正是"历史"该有的样子。
+    #
+    # 【为什么允许 NULL】
+    #   加这一列之前的历史记录没有操作人，硬填一个假值反而是造假。
+    #   老数据的 user_id 就是 None，前端显示成"—"（未记录）。
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # index=True 的理由：以后"看某个人跑了哪些用例"会是一个常见查询
+    username: Mapped[str] = mapped_column(String(50), default="", server_default="")
+
     # ---- 执行时间 ----
     # 由数据库在插入时填当前时间，程序不用管
     executed_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

@@ -63,6 +63,12 @@ class RunTask:
     env_id: int | None
     env_name: str
 
+    # 操作人。登记任务时从请求线程里带过来，后台线程写执行记录时用它。
+    # 后台线程没有请求上下文，拿不到 Depends 注入的 User —— 这是唯一能把"谁跑的"
+    # 传到后台的办法。NULL 表示没有记录（理论上不会出现，只有老数据才是 None）。
+    user_id: int | None = None
+    username: str = ""
+
     status: str = STATUS_PENDING
     done: int = 0                    # 已完成条数（进度条分子）
     passed: int = 0
@@ -113,7 +119,14 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def create_task(project_id: int, total: int, env_id: int | None, env_name: str) -> RunTask:
+def create_task(
+    project_id: int,
+    total: int,
+    env_id: int | None,
+    env_name: str,
+    user_id: int | None = None,
+    username: str = "",
+) -> RunTask:
     """
     登记一个新任务，立刻返回（不执行任何用例）。
 
@@ -126,6 +139,8 @@ def create_task(project_id: int, total: int, env_id: int | None, env_name: str) 
         total=total,
         env_id=env_id,
         env_name=env_name,
+        user_id=user_id,
+        username=username,
     )
     with _LOCK:
         _TASKS[task.run_id] = task
@@ -231,6 +246,9 @@ def run_batch(run_id: str, case_ids: list[int]) -> None:
                     case_id=case.id,
                     env_id=env_id,
                     env_name=env_name,
+                    # 操作人从任务上取（登记时由请求线程带过来的）
+                    user_id=task.user_id,
+                    username=task.username,
                     passed=outcome["passed"],
                     reason=outcome["reason"],
                     expected_status=outcome["expected_status"],

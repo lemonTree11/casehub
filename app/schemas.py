@@ -223,6 +223,11 @@ class ExecutionOut(BaseModel):
     error: str | None
     executed_at: datetime
 
+    # 谁跑的。user_id 可能是 None —— 加这两列之前的历史记录没有操作人。
+    user_id: int | None
+    # username 是执行那一刻的名字快照，用户改名后历史不变（和 env_name 同一个思路）
+    username: str
+
 
 # ============================================================
 # 执行环境：三套模型（套路和项目/用例完全一样）

@@ -4,7 +4,7 @@
 
 一个从零搭起来的接口测试平台：管理用例 → 一键执行 → 看通过率。后端 FastAPI，前端单页 Vue，数据库 SQLite。
 
-当前进度：**后端功能完整 + 前端页面可用 + 登录鉴权已上线 + 批量执行已异步化 + 198 条自动化测试全绿**，24 个接口 100% 覆盖。
+当前进度：**后端功能完整 + 前端页面可用 + 登录鉴权已上线 + 批量执行已异步化 + 执行记录已记操作人 + 204 条自动化测试全绿**，24 个接口 100% 覆盖。
 
 ---
 
@@ -66,6 +66,7 @@ casehub/
 │   ├── test_execute.py      单条执行接口 14 条
 │   ├── test_batch_run.py    批量执行接口 17 条（含异步契约与轮询）
 │   ├── test_stats.py        统计接口 14 条
+│   ├── test_operator.py     执行记录里的操作人 6 条（横切单条/批量/历史）
 │   ├── test_runner_helpers.py  执行引擎的纯函数 19 条
 │   └── test_runner.py          执行引擎主流程 28 条
 ├── migrations/              Alembic 迁移脚本（表结构的版本历史）
@@ -209,7 +210,8 @@ migrations/
 ├── script.py.mako                 生成新迁移时的模板
 └── versions/
     ├── 8de4372a3015_baseline_五张表.py          ← 第 0 版，五张表的全貌
-    └── 2357a4e03d9c_executions_env_name_补_sql_层默认值.py
+    ├── 2357a4e03d9c_executions_env_name_补_sql_层默认值.py
+    └── 288e9f882cc7_executions_加操作人_user_id_和_username.py
 ```
 
 ### 常用命令
@@ -263,13 +265,15 @@ SQLite 没有完整的默认值反射，模型写 `server_default=""`、库里�
 **Project**：id、name（唯一）、description、created_at
 **Case**：project_id、title、description、method、url、headers(JSON 字符串)、body、expected_status、expected_body、priority(P0–P3)、created_at、updated_at
 
-**Execution**：case_id、env_id、env_name、passed、reason、expected_status、actual_status、elapsed_ms、response_body、error、executed_at
+**Execution**：case_id、env_id、env_name、**user_id、username**、passed、reason、expected_status、actual_status、elapsed_ms、response_body、error、executed_at
 
 **Environment**：name（唯一）、base_url、headers(公共头)、is_default、created_at
 
 **User**：username（唯一）、password_hash(bcrypt)、is_active、created_at
 
-关系：项目 1 — N 用例，用例 1 — N 执行记录，两者都配了 cascade（删父连带删子）。执行记录与环境**不设外键**，只存 `env_id + env_name` 副本，环境改名或删除后历史仍可读。User 目前与业务表没有关联 —— 执行记录还不记"谁跑的"，这是有意留的下一步。
+关系：项目 1 — N 用例，用例 1 — N 执行记录，两者都配了 cascade（删父连带删子）。执行记录与环境**不设外键**，只存 `env_id + env_name` 副本，环境改名或删除后历史仍可读。
+
+**执行记录与用户也不设外键**，同样存 `user_id + username` 两份：`username` 是"执行那一刻"的名字快照，用户改名后历史不变（和 `env_name` 一个思路）；`user_id` 允许为空，因为加这两列之前的老记录不知道自己是谁跑的 —— 硬填假值等于伪造数据。
 
 ## 几个关键设计
 
@@ -286,12 +290,15 @@ SQLite 没有完整的默认值反射，模型写 `server_default=""`、库里�
 **每次执行都留档**
 执行结果单独存 `executions` 表，不塞进 `cases`。一条用例反复跑，历史能看到"是不是刚改完就挂了"。
 
+**"谁跑的"要在请求线程里交给后台**
+单条执行在路由里直接拿到 `Depends(get_current_user)` 的 User，写库时填上即可；批量执行是后台线程跑的，而**后台线程没有请求上下文**，拿不到那个 User。所以 `POST .../run` 必须在请求线程里把 `user_id + username` 塞进任务对象，后台写记录时再从任务上取。漏了这一步，功能一切正常，只是历史里"谁跑的"永远空着 —— 手工点页面发现不了，只能靠测试挡。
+
 **通过率的口径要分清**
 "当前通过率"按**每条用例最近一次**执行算（当前健康度）；"按天趋势"按**当天所有记录**算（历史活跃度）。两者可能不一致，那是正常的。
 
 ## 自动化测试
 
-24 个接口 + 执行引擎全部有覆盖，共 **198 条**，全量跑完约 40 秒。
+24 个接口 + 执行引擎全部有覆盖，共 **204 条**，全量跑完约 41 秒。
 
 ### 怎么跑
 
@@ -320,7 +327,7 @@ D:\projects\casehub\.venv\Scripts\python.exe -m pytest
 
 ### CI：每次 push 自动跑
 
-`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 198 条测试。
+`.github/workflows/test.yml` 配置了 GitHub Actions：往 `main` 推代码时，GitHub 自动开一台 Linux 虚拟机，装依赖、跑这 204 条测试。
 
 看结果去仓库的 **Actions** 标签页，或直接点 README 顶部那个 badge。绿色说明全过，红色点进去能看到具体哪条挂了、挂在哪一行。失败时还能下载 `pytest-report` 这个 artifact（JUnit XML 格式）。
 
@@ -347,6 +354,7 @@ runs-on: ${{ matrix.os }}
 | `test_execute.py` | 14 | 单条执行的环境传递、失败也落库、执行历史只返回自己的 |
 | `test_batch_run.py` | 17 | 空项目不报错、逐条落库、**跨项目隔离**、异步契约（202 / 轮询 / 任务失效 / 排队期删除用例） |
 | `test_stats.py` | 14 | 通过率只认最近一次、"最近一次"按 id 判、趋势限 7 天 |
+| `test_operator.py` | 6 | **"谁跑的"三处都要写对**：单条执行、批量执行（后台线程）、历史接口；换个人跑记录的必须是那个人；老记录 NULL 不炸；改名后历史仍是旧名（快照） |
 | `test_pagination.py` | 22 | 默认值、页与页不重叠、**total 是筛选后的数**、总页数向上取整、越界、参数校验 |
 | `test_runner_helpers.py` | 19 | 三个纯函数 `_parse_headers` / `_parse_body` / `_build_url` 的全部分支 |
 | `test_runner.py` | 28 | 执行引擎主流程（打桩成假 HTTP 客户端）、超时与异常兜底 |
@@ -368,7 +376,7 @@ import 完成后立刻检查 `engine.url`，一旦发现不包含 `casehub_test_
 **第三道：每个测试重建表**
 `clean_db` fixture 加了 `autouse=True`，每条测试开始前 `drop_all + create_all`，然后补建默认管理员（`drop_all` 会把 admin 一起删掉，不补的话所有测试都会因登录失败而挂）。
 这样第 2 条测试永远看不到第 1 条留下的数据，不用去猜"上一条到底插了几条"。
-SQLite 删除重建空表是毫秒级，198 条约 40 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
+SQLite 删除重建空表是毫秒级，204 条约 41 秒，这个代价可以接受。换成 MySQL 后这套做法会明显变慢，那时一般改成"事务回滚"方案。
 
 跑完测试后可以顺手核对一下生产库有没有被动过：
 
@@ -459,27 +467,27 @@ db.add(record); db.commit()
 - `insert into users` 前忘了 `create_all` 不会改已有表 —— 新增 `users` 是**建新表**，所以不用迁移；但以后给 `users` 加列就必须 ALTER
 - JWT 的 `sub` 必须是**字符串**。传 `int` 时 PyJWT 校验会报 `Subject must be a string`，token 直接作废
 - `bcrypt` 只认前 72 字节，超长部分静默丢弃。所以登录接口在 Pydantic 层就把密码限制到 72 字符
-- 测试里每条用例都走一次登录，`rounds=12` 会让 198 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
+- 测试里每条用例都走一次登录，`rounds=12` 会让 204 条测试多花 40 秒。解法是把 `CASEHUB_BCRYPT_ROUNDS` 设成 4（只在 conftest 里设，生产默认仍是 12）
 
 ## 下一阶段计划
 
 已完成：
 
-- ✅ **pytest 自动化测试**：198 条，独立测试库 + 依赖覆盖，24 个接口全覆盖
+- ✅ **pytest 自动化测试**：204 条，独立测试库 + 依赖覆盖，24 个接口全覆盖
 - ✅ **列表分页**：三个列表接口统一分页结构，前端带翻页条
 - ✅ **用例搜索与筛选**：标题关键词（防抖 300ms）+ 优先级下拉，翻页时保留条件
 - ✅ **GitHub Actions**：每次推送 main 自动在 Linux 上跑全量测试
 - ✅ **登录鉴权**：JWT + bcrypt，三组业务路由全部受保护，前端登录页 + 自动续期校验
 - ✅ **Alembic 迁移**：表结构版本化，baseline + 自动生成，`alembic check` 保证模型和库一致
 - ✅ **批量执行异步化**：POST 返回 202 + `run_id`，后台线程跑，前端 0.8 秒轮询一次进度条
+- ✅ **执行记录记操作人**：`executions` 加 `user_id + username`（第三个迁移），单条与批量两条链路都写对
 
 待做（按建议顺序）：
 
-1. **执行记录加 `user_id`** —— "谁跑的"这一栏现在是空的
-2. **换 MySQL** —— 代码已预留（`CASEHUB_DATABASE_URL` + 方言判断），本机 MySQL 8.0 已装好；建议先只切 URL 跑一遍测试查兼容性，不必搬数据
-3. 日志、`.env` 配置、Docker 打包
-4. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库
-5. 任务状态落库（`runs` 表）+ 队列 —— 目前任务只存进程内存，重启就丢，也不支持多 worker
+1. **换 MySQL** —— 代码已预留（`CASEHUB_DATABASE_URL` + 方言判断），本机 MySQL 8.0 已装好；建议先只切 URL 跑一遍测试查兼容性，不必搬数据
+2. 日志、`.env` 配置、Docker 打包
+3. 用户管理页 —— 现在只有 admin 一个账号，加人得手动改库（`test_operator.py` 里就是直接往库里插了个 alice）
+4. 任务状态落库（`runs` 表）+ 队列 —— 目前任务只存进程内存，重启就丢，也不支持多 worker
 
 ## 批量执行为什么是异步的
 
@@ -520,5 +528,6 @@ GET  /api/runs/{run_id}           → 200  {status:"finished", done:9, passed:7,
 - `routers/` 按业务域拆文件，加功能只是新增文件，不动老代码
 - `get_db` 用依赖注入，每个请求独立 Session，请求结束自动关闭，不会连接泄漏
 - 前端单文件不拆模块，是因为本机没有 Node，且现阶段目标是"打通链路"而不是"学构建工具"
+
 
 
